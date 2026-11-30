@@ -1,0 +1,133 @@
+#ifndef TECLA_GATEWAY_TELEMETRY_BRIDGE_H
+#define TECLA_GATEWAY_TELEMETRY_BRIDGE_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "tecla_wire_v3.h"
+
+#define TECLA_GATEWAY_TELEMETRY_MAX_NODES 10U
+#define TECLA_GATEWAY_TELEMETRY_MAX_SENSORS 8U
+#define TECLA_GATEWAY_TELEMETRY_MAX_READINGS TECLA_WIRE_V3_MAX_READINGS
+#define TECLA_GATEWAY_TELEMETRY_MAX_MEASUREMENTS TECLA_WIRE_V3_MAX_MEASUREMENTS
+#define TECLA_GATEWAY_TELEMETRY_MAX_UNIT 16U
+
+typedef enum {
+    TECLA_GATEWAY_ADMIN_UNKNOWN = 0,
+    TECLA_GATEWAY_ADMIN_OPERATIONAL,
+    TECLA_GATEWAY_ADMIN_INACTIVE,
+    TECLA_GATEWAY_ADMIN_MAINTENANCE,
+    TECLA_GATEWAY_ADMIN_RETIRED,
+    TECLA_GATEWAY_ADMIN_FAULT
+} tecla_gateway_admin_state_t;
+
+typedef struct {
+    uint32_t sensor_id;
+    uint8_t slot_code;
+    uint8_t administrative_state;
+    /* Index is the stable wire measurement_code; index 0 is unused. */
+    uint32_t tipo_dato_ids[TECLA_GATEWAY_TELEMETRY_MAX_MEASUREMENTS + 1U];
+} tecla_gateway_telemetry_sensor_map_t;
+
+typedef struct {
+    uint32_t dispositivo_id;
+    uint32_t firmware_node_id;
+    uint32_t sample_interval_seconds;
+    uint8_t administrative_state;
+    uint8_t sensor_count;
+    tecla_gateway_telemetry_sensor_map_t sensors[TECLA_GATEWAY_TELEMETRY_MAX_SENSORS];
+} tecla_gateway_telemetry_node_map_t;
+
+typedef struct {
+    bool valid;
+    uint8_t manifest_revision[32];
+    uint8_t assignment_revision[32];
+    uint8_t node_count;
+    tecla_gateway_telemetry_node_map_t nodes[TECLA_GATEWAY_TELEMETRY_MAX_NODES];
+} tecla_gateway_telemetry_manifest_t;
+
+typedef struct {
+    uint32_t sensor_id;
+    uint32_t tipo_dato_id;
+    uint8_t slot_code;
+    uint8_t measurement_code;
+    float dato;
+    char sensor_firmware_id[32];
+    char canal[32];
+    char unidad[TECLA_GATEWAY_TELEMETRY_MAX_UNIT];
+} tecla_gateway_telemetry_api_reading_t;
+
+typedef struct {
+    uint32_t dispositivo_id;
+    uint32_t firmware_node_id;
+    uint32_t seq;
+    uint64_t sample_uptime_ms;
+    uint32_t sample_interval_seconds;
+    uint8_t boot_id[16];
+    uint8_t manifest_revision[32];
+    uint8_t assignment_revision[32];
+    uint8_t battery_percent;
+    uint8_t reading_count;
+    uint8_t skipped_local_count;
+    tecla_gateway_telemetry_api_reading_t readings[TECLA_GATEWAY_TELEMETRY_MAX_READINGS];
+} tecla_gateway_telemetry_api_batch_t;
+
+typedef enum {
+    TECLA_GATEWAY_TELEMETRY_MAP_OK = 0,
+    TECLA_GATEWAY_TELEMETRY_MAP_LOCAL_ONLY,
+    TECLA_GATEWAY_TELEMETRY_MAP_INVALID_ARGUMENT,
+    TECLA_GATEWAY_TELEMETRY_MAP_INVALID_IDENTITY,
+    TECLA_GATEWAY_TELEMETRY_MAP_NODE_NOT_FOUND,
+    TECLA_GATEWAY_TELEMETRY_MAP_STALE_MANIFEST,
+    TECLA_GATEWAY_TELEMETRY_MAP_NODE_NOT_OPERATIONAL,
+    TECLA_GATEWAY_TELEMETRY_MAP_UNKNOWN_SLOT,
+    TECLA_GATEWAY_TELEMETRY_MAP_UNKNOWN_MEASUREMENT,
+    TECLA_GATEWAY_TELEMETRY_MAP_DUPLICATE_READING,
+    TECLA_GATEWAY_TELEMETRY_MAP_INVALID_VALUE
+} tecla_gateway_telemetry_map_status_t;
+
+typedef enum {
+    TECLA_GATEWAY_ITEM_ACCEPTED = 1,
+    TECLA_GATEWAY_ITEM_DUPLICATE = 2,
+    TECLA_GATEWAY_ITEM_REJECTED = 3
+} tecla_gateway_telemetry_item_status_t;
+
+typedef struct {
+    uint32_t sensor_id;
+    uint32_t tipo_dato_id;
+    uint8_t status;
+} tecla_gateway_telemetry_item_outcome_t;
+
+/* The v3 measurement code is matched to API catalog name+unit, never to a
+ * guessed SQL ID. Names and units are protocol/catalog invariants. */
+uint8_t tecla_gateway_telemetry_measurement_code_from_catalog(
+    const char *name, const char *unit);
+const char *tecla_gateway_telemetry_measurement_unit(uint8_t measurement_code);
+bool tecla_gateway_telemetry_slot_identity(uint8_t slot_code,
+    char *sensor_firmware_id, size_t sensor_capacity,
+    char *channel, size_t channel_capacity);
+
+tecla_gateway_telemetry_map_status_t tecla_gateway_telemetry_map_frame(
+    const tecla_gateway_telemetry_manifest_t *manifest,
+    const tecla_wire_v3_header_t *header,
+    const tecla_wire_v3_telemetry_t *telemetry,
+    tecla_gateway_telemetry_api_batch_t *batch);
+
+/* Confirms one terminal outcome (accepted/duplicate/rejected) for each
+ * requested (sensor_id,tipo_dato_id), with no missing/extra/duplicate items. */
+bool tecla_gateway_telemetry_outcomes_complete(
+    const tecla_gateway_telemetry_api_batch_t *batch,
+    const tecla_gateway_telemetry_item_outcome_t *outcomes,
+    size_t outcome_count);
+
+/* Serializes the API v1 POST body with bounded output. Slot/channel/unit are
+ * revalidated against the compact registry before they enter JSON. */
+bool tecla_gateway_telemetry_build_json(
+    const tecla_gateway_telemetry_api_batch_t *batch,
+    char *output, size_t output_capacity, size_t *output_length);
+
+const char *tecla_gateway_telemetry_map_status_name(
+    tecla_gateway_telemetry_map_status_t status);
+
+#endif

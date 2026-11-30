@@ -6,23 +6,22 @@ config TECLA_GATEWAY_API_BASE_URL
     help
         Base URL del API, por ejemplo https://servidor.example/api.
         No incluya usuario, contraseña, query ni fragmento en la URL.
-        Vacía desactiva el POST central, pero el Wi-Fi STA puede conectarse si
-        hay SSID/clave guardados desde la página local. En el firmware actual se concatena /lecturas;
-        las rutas gateway v1 y autenticación aún no están integradas.
+        Vacía desactiva el envío central inicial, pero el Wi-Fi STA puede
+        conectarse si hay SSID/clave guardados desde la página local. La base
+        se combina con /lecturas para telemetría; la autenticación gateway v1
+        necesita TECLA_GATEWAY_SQL_ID y TECLA_GATEWAY_API_KEY locales.
 
 config TECLA_GATEWAY_WIRE_V3_RADIO
-    bool "Enable experimental v3 telemetry receiver"
+    bool "Habilitar receptor experimental ESP-NOW v3"
     depends on ESP_WIFI_ENABLED
     default n
     help
-        Route v3 telemetry to the bounded volatile dispatcher. If gateway SQL
-        ID and API key are provisioned, refresh the firmware_node_id/MAC
-        allowlist from the authenticated server manifest and keep a validated
-        last-known-good ID/MAC snapshot in NVS. Sensor inventory is displayed
-        from the live API response and is not retained in this LKG snapshot.
-        Otherwise use explicit local bindings.
-        Disabled by default until target build and physical interoperability
-        are verified. This option does not ingest v3 telemetry centrally,
-        dispatch commands, or enable CCMP.
+        Recibe y valida frames ESP-NOW v3, conserva telemetría en una FIFO
+        volátil acotada, sincroniza el manifiesto autenticado y publica las
+        lecturas mapeadas en /lecturas. La respuesta API debe resolver todos
+        los elementos antes de retirar la cabeza de la FIFO. El snapshot NVS
+        conserva IDs/MAC, no el manifiesto completo. Desactivado por defecto
+        hasta compilar con ESP-IDF y comprobar interoperabilidad física. No
+        integra el ciclo HTTP de comandos, heartbeat central ni CCMP.
 
 endmenu

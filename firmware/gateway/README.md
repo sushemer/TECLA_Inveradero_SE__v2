@@ -1,10 +1,10 @@
 # Firmware del gateway
 
-El gateway es un proyecto ESP-IDF independiente. Recibe telemetría de los
-nodos 2 y 4 por ESP-NOW, valida el perfil y la MAC configurada, encola hasta
-ocho tramas, convierte mediciones al contrato de `POST /api/lecturas` y envía
-ACK únicamente cuando la API responde 2xx. Las tramas repetidas ya aceptadas
-se confirman sin volver a insertarlas mientras el gateway siga encendido.
+El gateway es un proyecto ESP-IDF independiente. Su ruta legacy v2 recibe
+telemetría de los nodos 2 y 4 por ESP-NOW, valida el perfil y la MAC
+configurada, encola hasta ocho tramas y usa `POST /api/lecturas`. La ruta v3
+opcional usa asignaciones del manifiesto y una FIFO separada de hasta 64 frames;
+ambas rutas siguen pendientes de validación con placa y ESP-IDF.
 
 ## Configuración
 
@@ -33,15 +33,51 @@ La FIFO de telemetría v2 está en RAM; los datos pendientes se pierden si se re
 
 El endpoint local `/api/averages` existe, pero la ruta v2 actual no alimenta su caché; no representa promedios de las lecturas v2. No reemplaza ni guarda las lecturas originales. Este README se centra en la ruta v2.
 
+## Ruta opcional ESP-NOW v3 y telemetría central
+
+La opción `CONFIG_TECLA_GATEWAY_WIRE_V3_RADIO` sigue desactivada por defecto.
+Al habilitarla, el gateway consulta el manifiesto autenticado cada 60 s, cambia
+la allowlist de ID técnico + MAC y conserva hasta tres mapeos recientes en RAM
+para resolver las tramas que ya estaban en cola. El código de slot y medición
+del frame se traduce a `sensor_id` y `tipo_dato_id` SQL mediante la asignación
+exacta del manifiesto; el nodo no recibe ni transmite IDs SQL. En este candidato
+solo hay mapping para DHT22 (`dht22-1`, `gpio4`) y VEML7700
+(`veml7700-1`, `i2c0:0x10`). SEN0193 queda fuera porque todavía no tiene driver
+ADS1115 y calibración verificados.
+
+El consumidor HTTP de v3 publica cada muestra cruda en `POST /api/lecturas` con
+`time_quality: UNSYNCED`, `boot_id`, `seq`, uptime del nodo y ambos hashes del
+manifiesto usado. La API contesta por lectura. El gateway retira la trama de la
+FIFO únicamente tras una respuesta 200/201 íntegra que correlacione exactamente
+cada par sensor/tipo con `accepted`, `duplicate` o `rejected`; una lectura
+rechazada queda registrada por la API y no se reintenta como aceptada. Si falla
+la red, la respuesta no coincide o el mapping es desconocido, conserva la cabeza
+y reintenta después de 5 s. Por seguridad, una cabeza sin mapping puede detener
+el envío central de tramas posteriores hasta que se resuelva; no se atribuye a
+otro sensor. Esta cola de 64 tramas es RAM volátil: un reinicio pierde lo que
+estuviera pendiente. El ACK de radio solo confirma la copia local al gateway,
+no el ingreso central.
+
+La media local de v3 se calcula aparte en RAM con las cinco muestras válidas
+más recientes por serie y ventana máxima de cinco horas. No cambia el valor
+crudo enviado a la API y se borra al reiniciar o al cambiar las revisiones de
+mapeo. Los sensores en mantenimiento y las lecturas con salud inválida no se
+envían como productivos; el gateway muestra el último reporte local, pero aún
+no conserva un historial durable local de esos valores.
+
+El transporte HTTP v3 y su mapping tienen pruebas host del módulo C, pero no se
+han ejecutado dentro de ESP-IDF ni contra una API y MySQL reales. La opción v3
+requiere configurar URL, ID SQL, secreto local individual y el modo v3. No se
+debe presentar como prueba de radio/API física.
+
 La web registra gateway con ubicación física opcional independiente de las
 zonas de cultivo; después el operador vincula gateway↔nodo con nodo SQL,
 `firmware_node_id` y MAC STA verificada. La API no mueve nodos entre gateways
 sin revocar primero la asignación anterior. Los candidatos observados no se
 generan automáticamente por la placa y no vinculan por sí solos.
 
-Límites: la sincronización dinámica ID/MAC solo está disponible con v3 y no ha
-pasado un build ESP-IDF ni prueba física. El snapshot no conserva sensores ni
-el manifiesto completo. La ruta v3 recibe/ACKea en una cola RAM, pero todavía
-no la ingiere por API v1; tampoco hay heartbeat, consumidor HTTP de comandos,
-ACK de aplicación nodo, CCMP ni cola durable de lecturas. La ruta v2 central
-sigue en `POST /api/lecturas` y conserva su allowlist estática 2/4.
+Límites: la sincronización dinámica ID/MAC y la ingestión de telemetría central
+v3 son opcionales y no han pasado un build ESP-IDF ni prueba física. El snapshot
+NVS no conserva sensores ni el manifiesto completo. Siguen pendientes heartbeat
+central, consumidor HTTP de comandos y su ACK de aplicación al nodo, CCMP y una
+cola durable de lecturas. La ruta v2 conserva su allowlist estática 2/4.

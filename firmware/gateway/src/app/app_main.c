@@ -28,10 +28,12 @@
 #include "gateway_network_settings.h"
 #include "reading_average.h"
 #if defined(CONFIG_TECLA_GATEWAY_WIRE_V3_RADIO) && CONFIG_TECLA_GATEWAY_WIRE_V3_RADIO
+#include "discovery_candidate.h"
 #include "tecla_wire_v3.h"
 #include "gateway_dispatch.h"
 #include "gateway_registry.h"
 #include "gateway_registry_nvs.h"
+#include "telemetry_bridge.h"
 #endif
 
 #if __has_include("gateway_config.local.h")
@@ -64,8 +66,14 @@
 #define WIFI_CONNECT_TIMEOUT_MS 60000U
 #define GATEWAY_QUEUE_LENGTH 8U
 #define GATEWAY_V3_RX_QUEUE_LENGTH 32U
+#define GATEWAY_CANDIDATE_QUEUE_LENGTH 8U
 #define GATEWAY_MANIFEST_RESPONSE_CAPACITY 24576U
 #define GATEWAY_MANIFEST_REFRESH_MS 60000U
+#define GATEWAY_CANDIDATE_RETRY_MS 30000U
+#define GATEWAY_TELEMETRY_RETRY_MS 5000U
+#define GATEWAY_TELEMETRY_REQUEST_CAPACITY 4096U
+#define GATEWAY_TELEMETRY_RESPONSE_CAPACITY 8192U
+#define GATEWAY_MANIFEST_HISTORY_SLOTS 3U
 #define HTTP_TIMEOUT_MS 5000
 #define WIFI_RETRY_DELAY_MS 500U
 
@@ -104,12 +112,17 @@ static const tecla_wire_v3_binding_t gateway_v3_bindings[] =
     TECLA_GATEWAY_V3_BINDINGS_INITIALIZER;
 static tecla_wire_v3_gateway_dispatch_t gateway_v3_dispatch;
 static QueueHandle_t gateway_v3_rx_queue;
+static QueueHandle_t gateway_candidate_queue;
 static SemaphoreHandle_t gateway_v3_mutex;
 static bool gateway_v3_ready;
 static tecla_gateway_registry_snapshot_t gateway_registry_snapshot;
 static bool gateway_registry_snapshot_found;
 static bool gateway_registry_snapshot_invalid;
 static tecla_gateway_local_manifest_node_t gateway_manifest_local_nodes[TECLA_GATEWAY_REGISTRY_MAX_NODES];
+static tecla_gateway_local_manifest_node_t gateway_manifest_local_nodes_staging[TECLA_GATEWAY_REGISTRY_MAX_NODES];
+static tecla_gateway_telemetry_manifest_t gateway_telemetry_manifest_history[GATEWAY_MANIFEST_HISTORY_SLOTS];
+static tecla_gateway_telemetry_manifest_t gateway_telemetry_manifest_staging;
+static int gateway_telemetry_current_manifest_slot = -1;
 #endif
 
 typedef struct {
@@ -212,10 +225,31 @@ static uint8_t manifest_sensor_wire_slot(const char *sensor_firmware_id,
     return 0U;
 }
 
-static bool manifest_to_registry(const char *json, size_t json_length,
-                                 tecla_gateway_registry_snapshot_t *snapshot)
+static uint8_t map_administrative_state(const char *state, bool is_sensor)
 {
-    if (json == NULL || snapshot == NULL || json_length == 0U) return false;
+    if (state == NULL) return TECLA_GATEWAY_ADMIN_UNKNOWN;
+    if (strcmp(state, "OPERATIVO") == 0 ||
+        (is_sensor && strcmp(state, "ACTIVO") == 0))
+        return TECLA_GATEWAY_ADMIN_OPERATIONAL;
+    if (strcmp(state, "INACTIVO") == 0) return TECLA_GATEWAY_ADMIN_INACTIVE;
+    if (strcmp(state, "EN MANTENIMIENTO") == 0) return TECLA_GATEWAY_ADMIN_MAINTENANCE;
+    if (is_sensor && strcmp(state, "RETIRADO") == 0)
+        return TECLA_GATEWAY_ADMIN_RETIRED;
+    if (strcmp(state, "FALLANDO") == 0) return TECLA_GATEWAY_ADMIN_FAULT;
+    return TECLA_GATEWAY_ADMIN_UNKNOWN;
+}
+
+static bool manifest_to_registry(const char *json, size_t json_length,
+                                 tecla_gateway_registry_snapshot_t *snapshot,
+                                 tecla_gateway_telemetry_manifest_t *telemetry_manifest,
+                                 tecla_gateway_local_manifest_node_t *local_nodes)
+{
+    if (json == NULL || snapshot == NULL || telemetry_manifest == NULL ||
+        local_nodes == NULL || json_length == 0U) return false;
+    memset(snapshot, 0, sizeof(*snapshot));
+    memset(telemetry_manifest, 0, sizeof(*telemetry_manifest));
+    memset(local_nodes, 0,
+           sizeof(*local_nodes) * TECLA_GATEWAY_REGISTRY_MAX_NODES);
     cJSON *root = cJSON_Parse(json);
     if (!cJSON_IsObject(root)) { cJSON_Delete(root); return false; }
     uint32_t schema_version = 0U;
@@ -228,13 +262,16 @@ static bool manifest_to_registry(const char *json, size_t json_length,
         hash_from_json(cJSON_GetObjectItemCaseSensitive(root, "manifest_revision"), snapshot->manifest_revision) &&
         hash_from_json(cJSON_GetObjectItemCaseSensitive(root, "assignment_revision"), snapshot->assignment_revision);
     if (!header_valid) { cJSON_Delete(root); return false; }
+    memcpy(telemetry_manifest->manifest_revision, snapshot->manifest_revision, 32U);
+    memcpy(telemetry_manifest->assignment_revision, snapshot->assignment_revision, 32U);
     const int count = cJSON_GetArraySize(nodes);
     if (count < 0 || count > (int)TECLA_GATEWAY_REGISTRY_MAX_NODES) { cJSON_Delete(root); return false; }
     snapshot->node_count = (uint8_t)count;
+    telemetry_manifest->node_count = (uint8_t)count;
     int index = 0;
     cJSON *node = NULL;
-    memset(gateway_manifest_local_nodes, 0, sizeof(gateway_manifest_local_nodes));
     cJSON_ArrayForEach(node, nodes) {
+        uint32_t dispositivo_id = 0U;
         uint32_t firmware_node_id = 0U;
         uint32_t sample_interval = 0U;
         uint32_t management_poll_interval = 0U;
@@ -242,6 +279,7 @@ static bool manifest_to_registry(const char *json, size_t json_length,
         cJSON *sensors = cJSON_GetObjectItemCaseSensitive(node, "sensores");
         tecla_gateway_local_manifest_node_t local_node = {0};
         if (!cJSON_IsObject(node) ||
+            !json_u32(cJSON_GetObjectItemCaseSensitive(node, "nodo_id"), false, &dispositivo_id) ||
             !json_u32(cJSON_GetObjectItemCaseSensitive(node, "firmware_node_id"), false, &firmware_node_id) ||
             !json_u32(cJSON_GetObjectItemCaseSensitive(node, "intervalo_lectura_segundos"), false, &sample_interval) ||
             sample_interval > 86400U ||
@@ -257,10 +295,19 @@ static bool manifest_to_registry(const char *json, size_t json_length,
             sensor_count > (int)TECLA_LOCAL_SERVER_MAX_ASSIGNED_SENSORS ||
             !json_text_copy(cJSON_GetObjectItemCaseSensitive(node, "estado_administrativo"),
                 local_node.administrative_state,
-                sizeof(local_node.administrative_state))) {
+                sizeof(local_node.administrative_state)) ||
+            map_administrative_state(local_node.administrative_state, false) ==
+                TECLA_GATEWAY_ADMIN_UNKNOWN) {
             cJSON_Delete(root);
             return false;
         }
+        tecla_gateway_telemetry_node_map_t *node_map =
+            &telemetry_manifest->nodes[index];
+        node_map->dispositivo_id = dispositivo_id;
+        node_map->firmware_node_id = firmware_node_id;
+        node_map->sample_interval_seconds = sample_interval;
+        node_map->administrative_state = map_administrative_state(
+            local_node.administrative_state, false);
         local_node.firmware_node_id = firmware_node_id;
         local_node.sample_interval_seconds = sample_interval;
         local_node.management_poll_interval_seconds = management_poll_interval;
@@ -270,6 +317,8 @@ static bool manifest_to_registry(const char *json, size_t json_length,
         cJSON_ArrayForEach(sensor, sensors) {
             tecla_gateway_local_manifest_sensor_t *local_sensor =
                 &local_node.sensors[sensor_index];
+            tecla_gateway_telemetry_sensor_map_t *sensor_map =
+                &node_map->sensors[sensor_index];
             if (!cJSON_IsObject(sensor) ||
                 !json_u32(cJSON_GetObjectItemCaseSensitive(sensor, "sensor_id"), false,
                           &local_sensor->sensor_id) ||
@@ -280,31 +329,74 @@ static bool manifest_to_registry(const char *json, size_t json_length,
                     local_sensor->channel, sizeof(local_sensor->channel)) ||
                 !json_text_copy(cJSON_GetObjectItemCaseSensitive(sensor, "estado_administrativo"),
                     local_sensor->administrative_state,
-                    sizeof(local_sensor->administrative_state))) {
+                    sizeof(local_sensor->administrative_state)) ||
+                map_administrative_state(local_sensor->administrative_state, true) ==
+                    TECLA_GATEWAY_ADMIN_UNKNOWN) {
                 cJSON_Delete(root);
                 return false;
             }
             local_sensor->wire_slot_code = manifest_sensor_wire_slot(
                 local_sensor->sensor_firmware_id, local_sensor->channel);
+            sensor_map->sensor_id = local_sensor->sensor_id;
+            sensor_map->slot_code = local_sensor->wire_slot_code;
+            sensor_map->administrative_state = map_administrative_state(
+                local_sensor->administrative_state, true);
+            cJSON *measurements = cJSON_GetObjectItemCaseSensitive(sensor, "mediciones");
+            const int measurement_count = cJSON_GetArraySize(measurements);
+            if (!cJSON_IsArray(measurements) || measurement_count < 0 ||
+                measurement_count > (int)TECLA_GATEWAY_TELEMETRY_MAX_MEASUREMENTS) {
+                cJSON_Delete(root);
+                return false;
+            }
+            cJSON *measurement = NULL;
+            cJSON_ArrayForEach(measurement, measurements) {
+                uint32_t tipo_dato_id = 0U;
+                char measurement_name[64] = {0};
+                char unit[TECLA_GATEWAY_TELEMETRY_MAX_UNIT] = {0};
+                if (!cJSON_IsObject(measurement) ||
+                    !json_u32(cJSON_GetObjectItemCaseSensitive(measurement, "tipo_dato_id"),
+                        false, &tipo_dato_id) ||
+                    !json_text_copy(cJSON_GetObjectItemCaseSensitive(measurement, "tipo_dato"),
+                        measurement_name, sizeof(measurement_name)) ||
+                    !json_text_copy(cJSON_GetObjectItemCaseSensitive(measurement, "unidad"),
+                        unit, sizeof(unit))) {
+                    cJSON_Delete(root);
+                    return false;
+                }
+                const uint8_t measurement_code =
+                    tecla_gateway_telemetry_measurement_code_from_catalog(
+                        measurement_name, unit);
+                if (measurement_code != 0U) {
+                    uint32_t *mapped_type_id =
+                        &sensor_map->tipo_dato_ids[measurement_code];
+                    if (*mapped_type_id != 0U && *mapped_type_id != tipo_dato_id) {
+                        cJSON_Delete(root);
+                        return false;
+                    }
+                    *mapped_type_id = tipo_dato_id;
+                }
+            }
             ++sensor_index;
         }
         snapshot->nodes[index].firmware_node_id = firmware_node_id;
-        gateway_manifest_local_nodes[index] = local_node;
+        local_nodes[index] = local_node;
         ++index;
     }
     cJSON_Delete(root);
+    telemetry_manifest->valid = true;
     return tecla_gateway_registry_validate(snapshot) == TECLA_GATEWAY_REGISTRY_OK;
 }
 
-static void actualizar_inventario_manifest_local(uint8_t count)
+static void actualizar_inventario_manifest_local(
+    const tecla_gateway_local_manifest_node_t *local_nodes, uint8_t count)
 {
-    if (count > TECLA_GATEWAY_REGISTRY_MAX_NODES) return;
+    if (local_nodes == NULL || count > TECLA_GATEWAY_REGISTRY_MAX_NODES) return;
     for (uint8_t i = 0U; i < count; ++i) {
         const esp_err_t err = tecla_gateway_local_server_record_manifest_node(
-            &gateway_manifest_local_nodes[i]);
+            &local_nodes[i]);
         if (err != ESP_OK) {
             ESP_LOGW(TAG, "No se pudo mostrar inventario del nodo %lu en página local (%s)",
-                (unsigned long)gateway_manifest_local_nodes[i].firmware_node_id,
+                (unsigned long)local_nodes[i].firmware_node_id,
                 esp_err_to_name(err));
         }
     }
@@ -638,11 +730,22 @@ static void procesar_v3_gateway(void *arg)
         if (received.header.type == TECLA_WIRE_V3_CAPABILITIES) {
             tecla_wire_v3_header_t cap_header;
             tecla_wire_v3_capabilities_t capabilities;
+            bool candidate_id_is_unbound = false;
             if (gateway_v3_mutex != NULL &&
                 xSemaphoreTake(gateway_v3_mutex, portMAX_DELAY) == pdTRUE) {
                 result = tecla_wire_v3_gateway_observe_capabilities(
                     &gateway_v3_dispatch, item.source_mac, item.frame,
                     item.frame_len, &cap_header, &capabilities);
+                if (result == TECLA_WIRE_V3_DISPATCH_UNAUTHORIZED) {
+                    candidate_id_is_unbound = true;
+                    for (uint8_t i = 0U; i < gateway_v3_dispatch.binding_count; ++i) {
+                        if (gateway_v3_dispatch.bindings[i].firmware_node_id ==
+                            typed_header.firmware_node_id) {
+                            candidate_id_is_unbound = false;
+                            break;
+                        }
+                    }
+                }
                 xSemaphoreGive(gateway_v3_mutex);
             }
             if (result == TECLA_WIRE_V3_DISPATCH_ACCEPTED) {
@@ -653,6 +756,24 @@ static void procesar_v3_gateway(void *arg)
                 if (cap_err != ESP_OK && cap_err != ESP_ERR_INVALID_STATE)
                     ESP_LOGW(TAG, "Capacidades del nodo %lu no actualizadas en página local (%s)",
                         (unsigned long)cap_header.firmware_node_id, esp_err_to_name(cap_err));
+            } else if (result == TECLA_WIRE_V3_DISPATCH_UNAUTHORIZED &&
+                       candidate_id_is_unbound) {
+                tecla_gateway_discovery_candidate_t candidate = {0};
+                candidate.firmware_node_id = typed_header.firmware_node_id;
+                memcpy(candidate.mac, item.source_mac, sizeof(candidate.mac));
+                memcpy(candidate.boot_id, typed_header.boot_id, sizeof(candidate.boot_id));
+                candidate.capabilities = typed_message.capabilities;
+                if (gateway_candidate_queue != NULL &&
+                    xQueueSend(gateway_candidate_queue, &candidate, 0U) == pdTRUE) {
+                    ESP_LOGI(TAG, "Nodo candidato observado (sin vincular): ID técnico %lu; requiere confirmación en la plataforma",
+                        (unsigned long)candidate.firmware_node_id);
+                } else {
+                    ESP_LOGW(TAG, "No se pudo encolar candidato ID %lu; se requiere otro anuncio del nodo",
+                        (unsigned long)candidate.firmware_node_id);
+                }
+            } else if (result == TECLA_WIRE_V3_DISPATCH_UNAUTHORIZED) {
+                ESP_LOGW(TAG, "Anuncio del ID %lu llegó desde una MAC distinta a la vinculada; no se crea candidato automático",
+                    (unsigned long)typed_header.firmware_node_id);
             }
         } else if (received.header.type == TECLA_WIRE_V3_HEARTBEAT) {
             const uint8_t decision_reason =
@@ -828,31 +949,116 @@ static bool snapshot_contiene_mac(const tecla_gateway_registry_snapshot_t *snaps
     return false;
 }
 
-static esp_err_t aplicar_manifest_runtime(const tecla_gateway_registry_snapshot_t *snapshot)
+static bool map_hash_equal(const tecla_gateway_telemetry_manifest_t *left,
+                           const tecla_gateway_telemetry_manifest_t *right)
 {
-    if (snapshot == NULL || tecla_gateway_registry_validate(snapshot) != TECLA_GATEWAY_REGISTRY_OK)
+    return left != NULL && right != NULL && left->valid && right->valid &&
+        memcmp(left->manifest_revision, right->manifest_revision, 32U) == 0 &&
+        memcmp(left->assignment_revision, right->assignment_revision, 32U) == 0;
+}
+
+static bool dispatch_queue_references_manifest(
+    const tecla_gateway_telemetry_manifest_t *manifest)
+{
+    for (uint8_t i = 0U; i < gateway_v3_dispatch.queue_count; ++i) {
+        const tecla_wire_v3_buffered_telemetry_t *item =
+            &gateway_v3_dispatch.queue[i];
+        tecla_wire_v3_header_t header;
+        tecla_wire_v3_message_t message;
+        if (tecla_wire_v3_decode_typed(item->frame, item->frame_len,
+                &header, &message) == TECLA_WIRE_V3_OK &&
+            header.type == TECLA_WIRE_V3_TELEMETRY &&
+            memcmp(message.telemetry.manifest_revision,
+                   manifest->manifest_revision, 32U) == 0 &&
+            memcmp(message.telemetry.assignment_revision,
+                   manifest->assignment_revision, 32U) == 0)
+            return true;
+    }
+    return false;
+}
+
+static int select_manifest_history_slot(
+    const tecla_gateway_telemetry_manifest_t *candidate)
+{
+    for (uint8_t i = 0U; i < GATEWAY_MANIFEST_HISTORY_SLOTS; ++i)
+        if (map_hash_equal(&gateway_telemetry_manifest_history[i], candidate))
+            return (int)i;
+    for (uint8_t i = 0U; i < GATEWAY_MANIFEST_HISTORY_SLOTS; ++i)
+        if (!gateway_telemetry_manifest_history[i].valid) return (int)i;
+
+    /* A frame may still be waiting in the RX task, before entering the
+     * dispatch FIFO. Keep every historical map until that task drains. */
+    if (gateway_v3_rx_queue != NULL &&
+        uxQueueMessagesWaiting(gateway_v3_rx_queue) != 0U) return -1;
+    for (uint8_t i = 0U; i < GATEWAY_MANIFEST_HISTORY_SLOTS; ++i) {
+        if ((int)i == gateway_telemetry_current_manifest_slot) continue;
+        if (!dispatch_queue_references_manifest(
+                &gateway_telemetry_manifest_history[i])) return (int)i;
+    }
+    return -1;
+}
+
+static esp_err_t aplicar_manifest_runtime(
+    const tecla_gateway_registry_snapshot_t *snapshot,
+    const tecla_gateway_telemetry_manifest_t *telemetry_manifest,
+    const tecla_gateway_local_manifest_node_t *local_nodes)
+{
+    if (snapshot == NULL || telemetry_manifest == NULL || local_nodes == NULL ||
+        !telemetry_manifest->valid ||
+        telemetry_manifest->node_count != snapshot->node_count ||
+        memcmp(telemetry_manifest->manifest_revision, snapshot->manifest_revision, 32U) != 0 ||
+        memcmp(telemetry_manifest->assignment_revision, snapshot->assignment_revision, 32U) != 0 ||
+        tecla_gateway_registry_validate(snapshot) != TECLA_GATEWAY_REGISTRY_OK)
         return ESP_ERR_INVALID_ARG;
-    if (gateway_registry_snapshot_found &&
-        tecla_gateway_registry_equal(&gateway_registry_snapshot, snapshot)) {
-        /* A successful API refresh upgrades the UI source from last-known-good
-         * to current without discarding still-valid local diagnostics. */
+    if (gateway_v3_mutex == NULL || xSemaphoreTake(gateway_v3_mutex, pdMS_TO_TICKS(250)) != pdTRUE)
+        return ESP_ERR_TIMEOUT;
+    const bool same_registry = gateway_registry_snapshot_found &&
+        tecla_gateway_registry_equal(&gateway_registry_snapshot, snapshot);
+    const bool same_mapping = gateway_telemetry_current_manifest_slot >= 0 &&
+        map_hash_equal(&gateway_telemetry_manifest_history[
+            gateway_telemetry_current_manifest_slot], telemetry_manifest);
+    if (same_registry && same_mapping) {
+        memcpy(gateway_manifest_local_nodes, local_nodes,
+            sizeof(gateway_manifest_local_nodes));
+        xSemaphoreGive(gateway_v3_mutex);
+        actualizar_inventario_manifest_local(local_nodes, snapshot->node_count);
+        /* Refreshing identical hashes must not rewrite flash every minute. */
         return actualizar_registro_pagina_local(TECLA_LOCAL_REGISTRY_API_CURRENT);
+    }
+    const int map_slot = select_manifest_history_slot(telemetry_manifest);
+    if (map_slot < 0) {
+        xSemaphoreGive(gateway_v3_mutex);
+        ESP_LOGW(TAG, "No se reemplaza el manifiesto: hay tramas pendientes ligadas a revisiones anteriores");
+        return ESP_ERR_NO_MEM;
     }
 
     for (uint8_t i = 0U; i < snapshot->node_count; ++i) {
         const esp_err_t peer_err = agregar_peer(snapshot->nodes[i].mac);
-        if (peer_err != ESP_OK) return peer_err;
+        if (peer_err != ESP_OK) {
+            xSemaphoreGive(gateway_v3_mutex);
+            return peer_err;
+        }
     }
-    esp_err_t err = tecla_gateway_registry_nvs_save(snapshot);
-    if (err != ESP_OK) return err;
-
-    if (gateway_v3_mutex == NULL || xSemaphoreTake(gateway_v3_mutex, pdMS_TO_TICKS(250)) != pdTRUE)
-        return ESP_ERR_TIMEOUT;
     const tecla_wire_v3_dispatch_status_t dispatch_status =
         tecla_wire_v3_gateway_dispatch_set_bindings(&gateway_v3_dispatch,
             snapshot->nodes, snapshot->node_count);
-    xSemaphoreGive(gateway_v3_mutex);
-    if (dispatch_status != TECLA_WIRE_V3_DISPATCH_ACCEPTED) return ESP_ERR_INVALID_STATE;
+    if (dispatch_status != TECLA_WIRE_V3_DISPATCH_ACCEPTED) {
+        xSemaphoreGive(gateway_v3_mutex);
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    esp_err_t err = tecla_gateway_registry_nvs_save(snapshot);
+    if (err != ESP_OK) {
+        const tecla_wire_v3_binding_t *old_nodes = gateway_registry_snapshot_found
+            ? gateway_registry_snapshot.nodes : gateway_v3_bindings;
+        const uint8_t old_count = gateway_registry_snapshot_found
+            ? gateway_registry_snapshot.node_count
+            : (uint8_t)TECLA_GATEWAY_V3_BINDING_COUNT;
+        (void)tecla_wire_v3_gateway_dispatch_set_bindings(&gateway_v3_dispatch,
+            old_count == 0U ? NULL : old_nodes, old_count);
+        xSemaphoreGive(gateway_v3_mutex);
+        return err;
+    }
 
     tecla_gateway_registry_snapshot_t previous = gateway_registry_snapshot;
     if (!gateway_registry_snapshot_found && !gateway_registry_snapshot_invalid &&
@@ -865,20 +1071,31 @@ static esp_err_t aplicar_manifest_runtime(const tecla_gateway_registry_snapshot_
     gateway_registry_snapshot = *snapshot;
     gateway_registry_snapshot_found = true;
     gateway_registry_snapshot_invalid = false;
+    const bool revisions_changed = gateway_telemetry_current_manifest_slot < 0 ||
+        !map_hash_equal(&gateway_telemetry_manifest_history[
+            gateway_telemetry_current_manifest_slot], telemetry_manifest);
+    gateway_telemetry_manifest_history[map_slot] = *telemetry_manifest;
+    gateway_telemetry_current_manifest_slot = map_slot;
+    memcpy(gateway_manifest_local_nodes, local_nodes,
+        sizeof(gateway_manifest_local_nodes));
+    xSemaphoreGive(gateway_v3_mutex);
     uint32_t ids[12] = {0U};
     const esp_err_t local_err = actualizar_registro_pagina_local(
         TECLA_LOCAL_REGISTRY_API_CURRENT);
     if (local_err != ESP_OK) ESP_LOGW(TAG, "No se actualizó registro de la página local (%s)", esp_err_to_name(local_err));
+    actualizar_inventario_manifest_local(local_nodes, snapshot->node_count);
 
-    /* Slot-to-sensor meaning can change with either manifest hash. Do not keep
-     * displaying measurements/averages collected under the previous mapping. */
-    tecla_gateway_local_server_clear_node_reports();
-    if (rssi_mutex != NULL &&
-        xSemaphoreTake(rssi_mutex, pdMS_TO_TICKS(250)) == pdTRUE) {
-        tecla_gateway_reading_average_init(&gateway_average_cache);
-        xSemaphoreGive(rssi_mutex);
-    } else {
-        ESP_LOGW(TAG, "No se pudo limpiar el promedio local tras cambiar el manifiesto");
+    if (revisions_changed) {
+        /* Slot-to-sensor meaning can change with either manifest hash. Do not
+         * display averages under a different mapping than the original samples. */
+        tecla_gateway_local_server_clear_node_reports();
+        if (rssi_mutex != NULL &&
+            xSemaphoreTake(rssi_mutex, pdMS_TO_TICKS(250)) == pdTRUE) {
+            tecla_gateway_reading_average_init(&gateway_average_cache);
+            xSemaphoreGive(rssi_mutex);
+        } else {
+            ESP_LOGW(TAG, "No se pudo limpiar el promedio local tras cambiar el manifiesto");
+        }
     }
 
     for (uint8_t i = 0U; i < previous.node_count; ++i) {
@@ -925,10 +1142,12 @@ static esp_err_t sincronizar_manifest_api(void)
     if (err == ESP_OK && (status != 200 || response.overflow || response.length == 0U))
         err = response.overflow ? ESP_ERR_INVALID_SIZE : ESP_FAIL;
     tecla_gateway_registry_snapshot_t next = {0};
-    if (err == ESP_OK && !manifest_to_registry(response.body, response.length, &next))
+    if (err == ESP_OK && !manifest_to_registry(response.body, response.length,
+            &next, &gateway_telemetry_manifest_staging,
+            gateway_manifest_local_nodes_staging))
         err = ESP_ERR_INVALID_RESPONSE;
-    if (err == ESP_OK) err = aplicar_manifest_runtime(&next);
-    if (err == ESP_OK) actualizar_inventario_manifest_local(next.node_count);
+    if (err == ESP_OK) err = aplicar_manifest_runtime(&next,
+        &gateway_telemetry_manifest_staging, gateway_manifest_local_nodes_staging);
     if (err != ESP_OK) ESP_LOGW(TAG, "Sincronización de manifiesto no aplicada (HTTP %d, %s); se conserva la última configuración válida",
                                status, esp_err_to_name(err));
     esp_http_client_cleanup(client);
@@ -952,6 +1171,326 @@ static void sincronizar_manifest_task(void *arg)
         vTaskDelay(pdMS_TO_TICKS(GATEWAY_MANIFEST_REFRESH_MS));
     }
 }
+
+static char *crear_json_telemetria_v3(
+    const tecla_gateway_telemetry_api_batch_t *batch)
+{
+    if (batch == NULL) return NULL;
+    char *body = calloc(1U, GATEWAY_TELEMETRY_REQUEST_CAPACITY);
+    if (body == NULL) return NULL;
+    size_t body_length = 0U;
+    if (!tecla_gateway_telemetry_build_json(batch, body,
+            GATEWAY_TELEMETRY_REQUEST_CAPACITY, &body_length) || body_length == 0U) {
+        free(body);
+        return NULL;
+    }
+    return body;
+}
+
+static bool telemetry_api_parse_outcome(const cJSON *item,
+    tecla_gateway_telemetry_item_outcome_t *outcome)
+{
+    uint32_t sensor_id = 0U;
+    uint32_t tipo_dato_id = 0U;
+    cJSON *status = cJSON_GetObjectItemCaseSensitive((cJSON *)item, "status");
+    if (!cJSON_IsObject(item) || outcome == NULL ||
+        !json_u32(cJSON_GetObjectItemCaseSensitive((cJSON *)item, "sensor_id"),
+            false, &sensor_id) ||
+        !json_u32(cJSON_GetObjectItemCaseSensitive((cJSON *)item, "tipo_dato_id"),
+            false, &tipo_dato_id) || !cJSON_IsString(status) ||
+        status->valuestring == NULL) return false;
+    uint8_t item_status = 0U;
+    if (strcmp(status->valuestring, "accepted") == 0)
+        item_status = TECLA_GATEWAY_ITEM_ACCEPTED;
+    else if (strcmp(status->valuestring, "duplicate") == 0)
+        item_status = TECLA_GATEWAY_ITEM_DUPLICATE;
+    else if (strcmp(status->valuestring, "rejected") == 0)
+        item_status = TECLA_GATEWAY_ITEM_REJECTED;
+    else return false;
+    outcome->sensor_id = sensor_id;
+    outcome->tipo_dato_id = tipo_dato_id;
+    outcome->status = item_status;
+    return true;
+}
+
+static bool telemetry_api_response_complete(
+    const char *body, size_t body_length,
+    const tecla_gateway_telemetry_api_batch_t *batch,
+    tecla_gateway_telemetry_item_outcome_t outcomes[TECLA_GATEWAY_TELEMETRY_MAX_READINGS])
+{
+    if (body == NULL || body_length == 0U || batch == NULL || outcomes == NULL) return false;
+    cJSON *root = cJSON_ParseWithLength(body, body_length);
+    uint32_t schema_version = 0U;
+    cJSON *accepted = cJSON_GetObjectItemCaseSensitive(root, "accepted");
+    cJSON *items = cJSON_GetObjectItemCaseSensitive(root, "items");
+    bool valid = cJSON_IsObject(root) && cJSON_IsTrue(accepted) &&
+        json_u32(cJSON_GetObjectItemCaseSensitive(root, "schema_version"),
+            false, &schema_version) && schema_version == 1U && cJSON_IsArray(items) &&
+        cJSON_GetArraySize(items) == batch->reading_count;
+    if (valid) {
+        for (uint8_t i = 0U; i < batch->reading_count; ++i) {
+            if (!telemetry_api_parse_outcome(cJSON_GetArrayItem(items, i), &outcomes[i])) {
+                valid = false;
+                break;
+            }
+        }
+    }
+    if (valid) valid = tecla_gateway_telemetry_outcomes_complete(
+        batch, outcomes, batch->reading_count);
+    cJSON_Delete(root);
+    return valid;
+}
+
+static esp_err_t enviar_telemetria_v3_api(
+    const tecla_gateway_telemetry_api_batch_t *batch)
+{
+    if (TECLA_GATEWAY_SQL_ID == 0U || TECLA_GATEWAY_API_KEY[0] == '\0' ||
+        network_settings.api_base_url[0] == '\0') return ESP_ERR_INVALID_STATE;
+    char url[TECLA_GATEWAY_API_URL_CAPACITY];
+    if (tecla_gateway_api_url_build(network_settings.api_base_url, "/lecturas",
+            url, sizeof(url)) != TECLA_GATEWAY_URL_OK) return ESP_ERR_INVALID_ARG;
+    char *request_body = crear_json_telemetria_v3(batch);
+    char *response_body = calloc(1U, GATEWAY_TELEMETRY_RESPONSE_CAPACITY);
+    if (request_body == NULL || response_body == NULL) {
+        free(request_body);
+        free(response_body);
+        return ESP_ERR_NO_MEM;
+    }
+    gateway_manifest_http_body_t response = {
+        .body = response_body,
+        .capacity = GATEWAY_TELEMETRY_RESPONSE_CAPACITY,
+    };
+    char gateway_id_header[16];
+    (void)snprintf(gateway_id_header, sizeof(gateway_id_header), "%lu",
+        (unsigned long)TECLA_GATEWAY_SQL_ID);
+    const esp_http_client_config_t config = {
+        .url = url,
+        .method = HTTP_METHOD_POST,
+        .timeout_ms = HTTP_TIMEOUT_MS,
+        .event_handler = recibir_manifest_http,
+        .user_data = &response,
+    };
+    esp_http_client_handle_t client = esp_http_client_init(&config);
+    if (client == NULL) {
+        free(request_body);
+        free(response_body);
+        return ESP_FAIL;
+    }
+    esp_http_client_set_header(client, "Content-Type", "application/json");
+    esp_http_client_set_header(client, "X-Gateway-Id", gateway_id_header);
+    esp_http_client_set_header(client, "X-Gateway-Key", TECLA_GATEWAY_API_KEY);
+    esp_http_client_set_post_field(client, request_body, (int)strlen(request_body));
+    esp_err_t err = esp_http_client_perform(client);
+    const int status = err == ESP_OK ? esp_http_client_get_status_code(client) : 0;
+    tecla_gateway_telemetry_item_outcome_t outcomes[
+        TECLA_GATEWAY_TELEMETRY_MAX_READINGS] = {0};
+    if (err == ESP_OK && (status != 200 && status != 201)) err = ESP_FAIL;
+    if (err == ESP_OK && (response.overflow ||
+        !telemetry_api_response_complete(response.body, response.length,
+            batch, outcomes))) err = ESP_ERR_INVALID_RESPONSE;
+    if (err == ESP_OK) {
+        for (uint8_t i = 0U; i < batch->reading_count; ++i) {
+            if (outcomes[i].status == TECLA_GATEWAY_ITEM_REJECTED)
+                ESP_LOGW(TAG, "API rechazó lectura de sensor %lu/tipo %lu; respuesta final guardada por API",
+                    (unsigned long)outcomes[i].sensor_id,
+                    (unsigned long)outcomes[i].tipo_dato_id);
+        }
+    } else {
+        ESP_LOGW(TAG, "POST de telemetría v3 sin confirmación completa (HTTP %d, %s); se conserva la cabeza FIFO en RAM",
+            status, esp_err_to_name(err));
+    }
+    esp_http_client_cleanup(client);
+    free(request_body);
+    free(response_body);
+    return err;
+}
+
+static bool find_telemetry_manifest_locked(
+    const tecla_wire_v3_telemetry_t *telemetry,
+    tecla_gateway_telemetry_manifest_t *out)
+{
+    if (telemetry == NULL || out == NULL) return false;
+    for (uint8_t i = 0U; i < GATEWAY_MANIFEST_HISTORY_SLOTS; ++i) {
+        const tecla_gateway_telemetry_manifest_t *candidate =
+            &gateway_telemetry_manifest_history[i];
+        if (candidate->valid &&
+            memcmp(candidate->manifest_revision, telemetry->manifest_revision, 32U) == 0 &&
+            memcmp(candidate->assignment_revision, telemetry->assignment_revision, 32U) == 0) {
+            *out = *candidate;
+            return true;
+        }
+    }
+    return false;
+}
+
+static void confirmar_head_telemetria_v3(
+    const tecla_wire_v3_header_t *header)
+{
+    if (header == NULL || gateway_v3_mutex == NULL ||
+        xSemaphoreTake(gateway_v3_mutex, pdMS_TO_TICKS(250)) != pdTRUE) return;
+    const tecla_wire_v3_dispatch_status_t status =
+        tecla_wire_v3_gateway_queue_ack_head(&gateway_v3_dispatch,
+            header->firmware_node_id, header->boot_id, header->seq);
+    xSemaphoreGive(gateway_v3_mutex);
+    if (status != TECLA_WIRE_V3_DISPATCH_ACCEPTED &&
+        status != TECLA_WIRE_V3_DISPATCH_QUEUE_EMPTY)
+        ESP_LOGW(TAG, "No se liberó la lectura v3 de la cabeza de FIFO (%u)",
+            (unsigned)status);
+}
+
+static void procesar_telemetria_v3_central(void *arg)
+{
+    (void)arg;
+    tecla_wire_v3_buffered_telemetry_t head;
+    tecla_gateway_telemetry_manifest_t manifest;
+    tecla_gateway_telemetry_api_batch_t batch;
+    for (;;) {
+        if ((xEventGroupGetBits(wifi_events) & WIFI_CONNECTED_BIT) == 0U ||
+            TECLA_GATEWAY_SQL_ID == 0U || TECLA_GATEWAY_API_KEY[0] == '\0' ||
+            network_settings.api_base_url[0] == '\0') {
+            vTaskDelay(pdMS_TO_TICKS(GATEWAY_TELEMETRY_RETRY_MS));
+            continue;
+        }
+        tecla_wire_v3_dispatch_status_t queue_status = TECLA_WIRE_V3_DISPATCH_QUEUE_EMPTY;
+        tecla_wire_v3_header_t header = {0};
+        tecla_wire_v3_message_t message = {0};
+        bool have_manifest = false;
+        if (gateway_v3_mutex != NULL &&
+            xSemaphoreTake(gateway_v3_mutex, pdMS_TO_TICKS(250)) == pdTRUE) {
+            queue_status = tecla_wire_v3_gateway_queue_peek_head(
+                &gateway_v3_dispatch, &head);
+            if (queue_status == TECLA_WIRE_V3_DISPATCH_ACCEPTED &&
+                tecla_wire_v3_decode_typed(head.frame, head.frame_len,
+                    &header, &message) == TECLA_WIRE_V3_OK &&
+                header.type == TECLA_WIRE_V3_TELEMETRY)
+                have_manifest = find_telemetry_manifest_locked(
+                    &message.telemetry, &manifest);
+            xSemaphoreGive(gateway_v3_mutex);
+        }
+        if (queue_status == TECLA_WIRE_V3_DISPATCH_QUEUE_EMPTY) {
+            vTaskDelay(pdMS_TO_TICKS(250));
+            continue;
+        }
+        if (queue_status != TECLA_WIRE_V3_DISPATCH_ACCEPTED) {
+            vTaskDelay(pdMS_TO_TICKS(GATEWAY_TELEMETRY_RETRY_MS));
+            continue;
+        }
+        if (!have_manifest) {
+            ESP_LOGW(TAG, "Telemetría nodo %lu seq %lu no tiene revisión de manifiesto en caché; se conserva local y no se remapea",
+                (unsigned long)header.firmware_node_id, (unsigned long)header.seq);
+            vTaskDelay(pdMS_TO_TICKS(GATEWAY_TELEMETRY_RETRY_MS));
+            continue;
+        }
+        const tecla_gateway_telemetry_map_status_t mapped =
+            tecla_gateway_telemetry_map_frame(&manifest, &header,
+                &message.telemetry, &batch);
+        if (mapped == TECLA_GATEWAY_TELEMETRY_MAP_LOCAL_ONLY ||
+            mapped == TECLA_GATEWAY_TELEMETRY_MAP_NODE_NOT_OPERATIONAL) {
+            ESP_LOGI(TAG, "Telemetría nodo %lu seq %lu queda solo local (%s; lecturas omitidas %u)",
+                (unsigned long)header.firmware_node_id, (unsigned long)header.seq,
+                tecla_gateway_telemetry_map_status_name(mapped),
+                (unsigned)batch.skipped_local_count);
+            confirmar_head_telemetria_v3(&header);
+            continue;
+        }
+        if (mapped != TECLA_GATEWAY_TELEMETRY_MAP_OK) {
+            ESP_LOGW(TAG, "Telemetría nodo %lu seq %lu no se envía (%s); cabeza retenida para evitar atribución incorrecta",
+                (unsigned long)header.firmware_node_id, (unsigned long)header.seq,
+                tecla_gateway_telemetry_map_status_name(mapped));
+            vTaskDelay(pdMS_TO_TICKS(GATEWAY_TELEMETRY_RETRY_MS));
+            continue;
+        }
+        const esp_err_t send_status = enviar_telemetria_v3_api(&batch);
+        if (send_status == ESP_OK) {
+            ESP_LOGI(TAG, "API resolvió %u lecturas crudas del nodo %lu seq %lu; se libera FIFO local",
+                (unsigned)batch.reading_count, (unsigned long)header.firmware_node_id,
+                (unsigned long)header.seq);
+            confirmar_head_telemetria_v3(&header);
+        } else {
+            vTaskDelay(pdMS_TO_TICKS(GATEWAY_TELEMETRY_RETRY_MS));
+        }
+    }
+}
+
+static esp_err_t publicar_candidato_api(
+    const tecla_gateway_discovery_candidate_t *candidate)
+{
+    if (candidate == NULL || TECLA_GATEWAY_SQL_ID == 0U ||
+        TECLA_GATEWAY_API_KEY[0] == '\0' || network_settings.api_base_url[0] == '\0')
+        return ESP_ERR_INVALID_STATE;
+
+    char url[TECLA_GATEWAY_API_URL_CAPACITY];
+    if (tecla_gateway_api_url_build(network_settings.api_base_url,
+            "/gateway/v1/discovery/candidates", url, sizeof(url)) !=
+        TECLA_GATEWAY_URL_OK) return ESP_ERR_INVALID_ARG;
+    char body[TECLA_GATEWAY_DISCOVERY_JSON_CAPACITY];
+    size_t body_length = 0U;
+    if (tecla_gateway_discovery_candidate_json(candidate, body, sizeof(body),
+            &body_length) != TECLA_GATEWAY_DISCOVERY_OK || body_length == 0U)
+        return ESP_ERR_INVALID_RESPONSE;
+
+    char gateway_id_header[16];
+    (void)snprintf(gateway_id_header, sizeof(gateway_id_header), "%lu",
+                   (unsigned long)TECLA_GATEWAY_SQL_ID);
+    const esp_http_client_config_t config = {
+        .url = url,
+        .method = HTTP_METHOD_POST,
+        .timeout_ms = HTTP_TIMEOUT_MS,
+    };
+    esp_http_client_handle_t client = esp_http_client_init(&config);
+    if (client == NULL) return ESP_FAIL;
+    esp_http_client_set_header(client, "Content-Type", "application/json");
+    esp_http_client_set_header(client, "X-Gateway-Id", gateway_id_header);
+    esp_http_client_set_header(client, "X-Gateway-Key", TECLA_GATEWAY_API_KEY);
+    esp_http_client_set_post_field(client, body, (int)body_length);
+    esp_err_t err = esp_http_client_perform(client);
+    const int status = err == ESP_OK ? esp_http_client_get_status_code(client) : 0;
+    if (err == ESP_OK && status != 202)
+        err = status >= 400 && status < 500 ? ESP_ERR_INVALID_RESPONSE : ESP_FAIL;
+    esp_http_client_cleanup(client);
+    return err;
+}
+
+static void reportar_candidatos_task(void *arg)
+{
+    (void)arg;
+    tecla_gateway_discovery_candidate_t candidate;
+    for (;;) {
+        if (gateway_candidate_queue == NULL ||
+            xQueueReceive(gateway_candidate_queue, &candidate, portMAX_DELAY) != pdTRUE)
+            continue;
+        if (TECLA_GATEWAY_SQL_ID == 0U || TECLA_GATEWAY_API_KEY[0] == '\0' ||
+            network_settings.api_base_url[0] == '\0') {
+            ESP_LOGW(TAG, "Candidato observado localmente; para publicarlo falta configurar gateway ID, clave individual y URL de API");
+            continue;
+        }
+        if ((xEventGroupGetBits(wifi_events) & WIFI_CONNECTED_BIT) == 0U) {
+            if (xQueueSendToBack(gateway_candidate_queue, &candidate, 0U) != pdTRUE)
+                ESP_LOGW(TAG, "Candidato ID %lu descartado: cola llena mientras no hay Wi-Fi",
+                         (unsigned long)candidate.firmware_node_id);
+            vTaskDelay(pdMS_TO_TICKS(1000U));
+            continue;
+        }
+        const esp_err_t err = publicar_candidato_api(&candidate);
+        if (err == ESP_OK) {
+            ESP_LOGI(TAG, "Candidato ID técnico %lu enviado a la API; no fue asignado automáticamente",
+                     (unsigned long)candidate.firmware_node_id);
+            continue;
+        }
+        if (err == ESP_ERR_INVALID_RESPONSE) {
+            ESP_LOGE(TAG, "API rechazó definitivamente el candidato ID %lu; revisar ruta/contrato/auth",
+                     (unsigned long)candidate.firmware_node_id);
+            continue;
+        }
+        if (xQueueSendToBack(gateway_candidate_queue, &candidate, 0U) != pdTRUE)
+            ESP_LOGW(TAG, "Candidato ID %lu descartado tras fallo (%s): cola llena",
+                     (unsigned long)candidate.firmware_node_id, esp_err_to_name(err));
+        else
+            ESP_LOGW(TAG, "No se reportó candidato ID %lu (%s); se reintentará tras otros candidatos",
+                     (unsigned long)candidate.firmware_node_id, esp_err_to_name(err));
+        vTaskDelay(pdMS_TO_TICKS(GATEWAY_CANDIDATE_RETRY_MS));
+    }
+}
 #endif
 
 static esp_err_t iniciar_espnow(void)
@@ -961,6 +1500,8 @@ static esp_err_t iniciar_espnow(void)
     ESP_ERROR_CHECK(esp_now_init());
 #if defined(CONFIG_TECLA_GATEWAY_WIRE_V3_RADIO) && CONFIG_TECLA_GATEWAY_WIRE_V3_RADIO
     gateway_v3_mutex = xSemaphoreCreateMutex();
+    gateway_candidate_queue = xQueueCreate(GATEWAY_CANDIDATE_QUEUE_LENGTH,
+                                            sizeof(tecla_gateway_discovery_candidate_t));
     const tecla_wire_v3_binding_t *initial_bindings = gateway_registry_snapshot_found
         ? gateway_registry_snapshot.nodes : (gateway_registry_snapshot_invalid ? NULL : gateway_v3_bindings);
     const uint8_t initial_binding_count = gateway_registry_snapshot_found
@@ -987,7 +1528,7 @@ static esp_err_t iniciar_espnow(void)
         if (peers_ready && xTaskCreate(procesar_v3_gateway, "gateway_v3_rx", 4096,
                                        NULL, 6, NULL) == pdPASS) {
             gateway_v3_ready = true;
-            ESP_LOGW(TAG, "Receptor v3 experimental activo: %u bindings iniciales; cola local RAM y API todavía sin ingestión v3",
+            ESP_LOGI(TAG, "Receptor v3 activo: %u bindings iniciales; telemetría central queda pendiente hasta sincronizar el manifiesto",
                      (unsigned)initial_binding_count);
         } else {
             ESP_LOGE(TAG, "Receptor v3 no disponible; la ruta legacy permanece activa");
@@ -1249,8 +1790,17 @@ void app_main(void)
                                 NULL, 5, NULL) == pdPASS ? ESP_OK : ESP_ERR_NO_MEM);
 #if defined(CONFIG_TECLA_GATEWAY_WIRE_V3_RADIO) && CONFIG_TECLA_GATEWAY_WIRE_V3_RADIO
     if (gateway_v3_ready) {
+        if (gateway_candidate_queue != NULL) {
+            ESP_ERROR_CHECK(xTaskCreate(reportar_candidatos_task, "candidate_report", 4096,
+                                        NULL, 3, NULL) == pdPASS ? ESP_OK : ESP_ERR_NO_MEM);
+        } else {
+            ESP_LOGE(TAG, "Sin memoria para la cola de candidatos; los nodos no vinculados no aparecerán en la plataforma");
+        }
         ESP_ERROR_CHECK(xTaskCreate(sincronizar_manifest_task, "gateway_manifest", 6144,
                                     NULL, 4, NULL) == pdPASS ? ESP_OK : ESP_ERR_NO_MEM);
+        ESP_ERROR_CHECK(xTaskCreate(procesar_telemetria_v3_central,
+                                    "gateway_v3_http", 8192,
+                                    NULL, 3, NULL) == pdPASS ? ESP_OK : ESP_ERR_NO_MEM);
     }
 #endif
     ESP_LOGI(TAG, "Gateway listo; envío central %s",
