@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include "esp_timer.h"
 #include "bus_i2c.h"
+#include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
 #define DIRECCION_ADS1115 0x48

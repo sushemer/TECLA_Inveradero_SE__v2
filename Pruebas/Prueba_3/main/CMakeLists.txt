@@ -15,5 +15,5 @@ idf_component_register(
         "comunicacion"
         "sensores"
         "energia"
-    PRIV_REQUIRES esp_wifi esp_hw_support esp_rom esp_timer driver log
+    PRIV_REQUIRES esp_wifi nvs_flash esp_hw_support esp_rom esp_timer driver log
 )

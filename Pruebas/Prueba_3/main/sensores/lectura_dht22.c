@@ -1,16 +1,17 @@
 #include "lectura_dht22.h"
 
+#include <stddef.h>
 #include <stdint.h>
 #include "driver/gpio.h"
 #include "esp_rom_sys.h"
 #include "esp_timer.h"
 
-#define PIN_DATOS_DHT22 GPIO_NUM_4
+#define PIN_DATOS_DHT22 ((gpio_num_t)CONFIG_PRUEBA_GPIO_DHT22)
 
 esp_err_t lectura_dht22_iniciar(void)
 {
     const gpio_config_t configuracion = {
-        .pin_bit_mask = 1ULL << GPIO_NUM_4,
+        .pin_bit_mask = 1ULL << CONFIG_PRUEBA_GPIO_DHT22,
         .mode = GPIO_MODE_INPUT_OUTPUT,
         .pull_up_en = GPIO_PULLUP_ENABLE,
         .pull_down_en = GPIO_PULLDOWN_DISABLE,

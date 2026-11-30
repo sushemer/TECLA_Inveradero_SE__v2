@@ -1,0 +1,22 @@
+Fila hoja;Nodo/montaje;Componente;Acción;Duración hoja s (supuesto);Intervalo hoja min (supuesto);Lectura µA (medición);Duración verificada s;Intervalo verificado min;Fuente de tiempo/evidencia;Instrumento/rango;Observaciones
+3;C3 SuperMini;ESP32 C3 SuperMini;CPU activo;0,500;10,00;;;;;;
+4;C3 SuperMini;ESP32 C3 SuperMini;ESP-NOW TX;0,200;10,00;;;;;;
+5;C3 SuperMini;ESP32 C3 SuperMini;ESP-NOW RX;0,200;10,00;;;;;;
+6;C3 SuperMini;ESP32 C3 SuperMini;Deep Sleep;599,100;10,00;;;;;;
+7;C3 (si instalado);VEML7700;medición;0,025;10,00;;;;;;
+8;C3 (si instalado);VEML7700;shutdown;599,975;10,00;;;;;;
+9;Rail 3,3 V (verificar);Tps63020 3v3;Salida regulada;600,000;10,00;;;;;;
+10;WROOM/perfil ADS de banco;ADS1115;Conversión;0,500;10,00;;;;;;
+11;WROOM/perfil ADS de banco;ADS1115;Power-down;599,500;10,00;;;;;;
+12;Montaje físico actual;Divisor de batería;(sin acción en hoja);600,00;10,00;;;;;;
+13;C3 (si instalado);DHT22;medición;2,00;10,00;;;;;;
+14;C3 (si instalado);DHT22;espera;598,000;10,00;;;;;;
+15;WROOM/perfil de prueba;SEN0193;medición;5,00;10,00;;;;;;
+16;WROOM/perfil de prueba;SEN0193;espera;595,000;10,00;;;;;;
+17;WROOM-32;ESP32-WROOM-32;CPU activo;5,000;10,00;;;;;;
+18;WROOM-32;ESP32-WROOM-32;ESP-NOW TX;0,200;10,00;;;;;;
+19;WROOM-32;ESP32-WROOM-32;ESP-NOW RX;0,20;10,00;;;;;;
+20;WROOM-32;ESP32-WROOM-32;Deep Sleep;594,600;10,00;;;;;;
+21;Rail 5 V (verificar);Tps63020 5v;Salida regulada;600,000;10,00;;;;;;
+22;Montaje físico por confirmar;Resistencia 10 k ohms;medición;2,00;10,00;;;;;;
+23;Montaje físico por confirmar;Resistencia 10 k ohms;espera;598,000;10,00;;;;;;

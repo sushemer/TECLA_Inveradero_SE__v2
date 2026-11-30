@@ -1,129 +1,217 @@
-menu "Prueba 3: consumo del nodo"
+menu "Prueba 3: banco de consumo por nodo"
 
-menu "01. Nodo y ventana de medición"
+choice PRUEBA_PERFIL_NODO
+    prompt "Placa y perfil físico"
+    default PRUEBA_PERFIL_C3_NODO_1_3 if IDF_TARGET_ESP32C3
+    default PRUEBA_PERFIL_DEVKIT_NODO_4 if IDF_TARGET_ESP32
 
-config PRUEBA_ID_NODO
-    int "Identificador del nodo"
-    range 1 4
-    default 1
+config PRUEBA_PERFIL_C3_NODO_1_3
+    bool "ESP32-C3 SuperMini: nodo 1 o 3 (DHT22)"
+    depends on IDF_TARGET_ESP32C3
 
-config PRUEBA_PERFIL_NODO
-    int "Perfil: 1=C3 DHT22, 2=C3 DHT22+luz, 3=C3 DHT22, 4=WROOM humedad"
-    range 1 4
-    default 1
+config PRUEBA_PERFIL_C3_NODO_2
+    bool "ESP32-C3 SuperMini: nodo 2 (DHT22 + VEML7700)"
+    depends on IDF_TARGET_ESP32C3
 
-config PRUEBA_CPU_ACTIVO
-    int "CPU activo (0=desactivado, 1=activado)"
-    range 0 1
-    default 1
+config PRUEBA_PERFIL_DEVKIT_NODO_4
+    bool "ESP32 DevKit / WROOM-32: nodo 4 (ADS1115 + cuatro SEN0193)"
+    depends on IDF_TARGET_ESP32
+
+endchoice
+
+if IDF_TARGET_ESP32C3
+config PRUEBA_ID_NODO_C3
+    bool "Identificar este C3 como nodo 3 (desactivado = nodo 1)"
+    default n
+    depends on PRUEBA_PERFIL_C3_NODO_1_3
+    help
+        El nodo 1 y el nodo 3 usan la misma placa y sensor. Activado asigna
+        ID 3; desactivado asigna ID 1. El nodo 2 usa otro perfil.
+endif
+
+choice PRUEBA_MODO_OPERACION
+    prompt "Modo de prueba"
+    default PRUEBA_MODO_CPU_ACTIVO
+
+config PRUEBA_MODO_CPU_ACTIVO
+    bool "CPU activa, radio apagada"
+
+config PRUEBA_MODO_ESPNOW_TX
+    bool "ESP-NOW: transmisión periódica"
+
+config PRUEBA_MODO_ESPNOW_RX
+    bool "ESP-NOW: recepción continua"
+
+config PRUEBA_MODO_DEEP_SLEEP
+    bool "Deep sleep sostenido"
+
+config PRUEBA_MODO_CICLO_NORMAL
+    bool "Ciclo: leer sensores, comunicar opcionalmente y esperar/dormir"
+
+endchoice
 
 config PRUEBA_TIEMPO_VENTANA_ACTIVA_S
-    int "Duración de la ventana activa (s; 0=indefinida)"
+    int "Duración del estado CPU/TX/RX (s; 0 = indefinido)"
     range 0 86400
     default 60
+    depends on PRUEBA_MODO_CPU_ACTIVO || PRUEBA_MODO_ESPNOW_TX || PRUEBA_MODO_ESPNOW_RX
 
 config PRUEBA_ESPERA_INICIAL_S
-    int "Pausa inicial para conectar el instrumento (s)"
+    int "Espera inicial antes de iniciar la prueba (s)"
     range 0 600
     default 5
+    help
+        Se aplica una sola vez tras encendido/reset frío. En modo ciclo no se
+        repite tras cada despertar de deep sleep.
 
 config PRUEBA_INTERVALO_LECTURAS_S
-    int "Tiempo entre lecturas de sensores (s)"
+    int "Espera entre lecturas en ciclo sin deep sleep (s)"
     range 2 86400
     default 600
+    depends on PRUEBA_MODO_CICLO_NORMAL
+
+menu "Pines (confirma el cableado físico antes de energizar)"
+
+config PRUEBA_GPIO_DHT22
+    int "GPIO de datos DHT22"
+    range 0 48
+    default 4
+    help
+        Valor inicial tomado de configuraciones previas. Comprueba placa y
+        cableado; no selecciones GPIO reservado, de arranque o solo entrada.
+
+config PRUEBA_GPIO_I2C_SDA
+    int "GPIO SDA I2C (ESP32-C3 o DevKit)"
+    range 0 21 if IDF_TARGET_ESP32C3
+    range 0 39 if IDF_TARGET_ESP32
+    default 5 if IDF_TARGET_ESP32C3
+    default 21 if IDF_TARGET_ESP32
+
+config PRUEBA_GPIO_I2C_SCL
+    int "GPIO SCL I2C (ESP32-C3 o DevKit)"
+    range 0 21 if IDF_TARGET_ESP32C3
+    range 0 39 if IDF_TARGET_ESP32
+    default 6 if IDF_TARGET_ESP32C3
+    default 22 if IDF_TARGET_ESP32
 
 endmenu
 
-menu "02. Comunicación ESP-NOW"
+menu "Sensores que se leerán en ciclo normal (no corta VCC)"
 
-config PRUEBA_ESPNOW_RECEPCION
-    int "Escuchar ESP-NOW (0=desactivado, 1=activado)"
-    range 0 1
-    default 0
+config PRUEBA_LEER_DHT22
+    bool "Leer DHT22 en cada ciclo"
+    default y
+    depends on PRUEBA_PERFIL_C3_NODO_1_3 || PRUEBA_PERFIL_C3_NODO_2
     help
-        Mantiene Wi-Fi y ESP-NOW activos, sin ahorro de radio, durante la ventana activa.
-        No procesa ni valida los datos recibidos.
+        Estas opciones controlan qué drivers se inicializan/leen. No conmutan la
+        alimentación física: un sensor conectado a su rail puede seguir consumiendo
+        aunque su lectura esté desactivada.
 
-config PRUEBA_ESPNOW_TRANSMISION
-    int "Transmitir paquetes de prueba (0=desactivado, 1=activado)"
-    range 0 1
-    default 0
-    help
-        Envía paquetes broadcast sin confirmación ni validación de recepción.
+config PRUEBA_LEER_VEML7700
+    bool "Leer VEML7700 en cada ciclo"
+    default y
+    depends on PRUEBA_PERFIL_C3_NODO_2
+
+config PRUEBA_LEER_ADS1115
+    bool "Inicializar ADS1115 en cada ciclo"
+    default y
+    depends on PRUEBA_PERFIL_DEVKIT_NODO_4
+
+config PRUEBA_LEER_SEN0193_1
+    bool "Convertir SEN0193 en ADS1115 A0"
+    default y
+    depends on PRUEBA_PERFIL_DEVKIT_NODO_4 && PRUEBA_LEER_ADS1115
+
+config PRUEBA_LEER_SEN0193_2
+    bool "Convertir SEN0193 en ADS1115 A1"
+    default y
+    depends on PRUEBA_PERFIL_DEVKIT_NODO_4 && PRUEBA_LEER_ADS1115
+
+config PRUEBA_LEER_SEN0193_3
+    bool "Convertir SEN0193 en ADS1115 A2"
+    default y
+    depends on PRUEBA_PERFIL_DEVKIT_NODO_4 && PRUEBA_LEER_ADS1115
+
+config PRUEBA_LEER_SEN0193_4
+    bool "Convertir SEN0193 en ADS1115 A3"
+    default y
+    depends on PRUEBA_PERFIL_DEVKIT_NODO_4 && PRUEBA_LEER_ADS1115
+
+endmenu
+
+menu "ESP-NOW para pruebas de banco"
 
 config PRUEBA_ESPNOW_CANAL
-    int "Canal ESP-NOW (igual en todos los equipos)"
+    int "Canal ESP-NOW compartido por los equipos"
     range 1 13
     default 1
 
 config PRUEBA_ESPNOW_INTERVALO_TRANSMISION_MS
-    int "Intervalo entre transmisiones (ms)"
-    range 10 60000
+    int "Intervalo entre tramas en modo TX (ms)"
+    range 100 60000
     default 1000
+    depends on PRUEBA_MODO_ESPNOW_TX
 
-endmenu
+config PRUEBA_CICLO_TX
+    bool "Enviar una trama broadcast en cada ciclo normal"
+    default n
+    depends on PRUEBA_MODO_CICLO_NORMAL
 
-menu "03. Sensores y cargas conectadas"
+config PRUEBA_CICLO_ESPERA_TX_MS
+    int "Mantener radio activa después de transmitir (ms)"
+    range 10 1000
+    default 100
+    depends on PRUEBA_MODO_CICLO_NORMAL && PRUEBA_CICLO_TX
 
-config PRUEBA_SENSOR_DHT22
-    int "DHT22 conectado (0=no, 1=sí)"
-    range 0 1
-    default 0
+config PRUEBA_CICLO_RX
+    bool "Abrir ventana de recepción en cada ciclo normal"
+    default n
+    depends on PRUEBA_MODO_CICLO_NORMAL
 
-config PRUEBA_SENSOR_VEML7700
-    int "VEML7700 conectado (0=no, 1=sí)"
-    range 0 1
-    default 0
+config PRUEBA_CICLO_RX_ANTES_TX
+    bool "Escuchar antes de transmitir cuando ambos están activos"
+    default n
+    depends on PRUEBA_MODO_CICLO_NORMAL && PRUEBA_CICLO_TX && PRUEBA_CICLO_RX
 
-config PRUEBA_SENSOR_ADS1115
-    int "ADS1115 conectado (0=no, 1=sí)"
-    range 0 1
-    default 0
+config PRUEBA_VENTANA_RX_CICLO_S
+    int "Duración de la ventana RX por ciclo (s)"
+    range 1 300
+    default 5
+    depends on PRUEBA_MODO_CICLO_NORMAL && PRUEBA_CICLO_RX
 
-config PRUEBA_SENSOR_SEN0193_1
-    int "SEN0193 número 1 conectada (0=no, 1=sí)"
-    range 0 1
-    default 0
+config PRUEBA_CICLO_USAR_DEEP_SLEEP
+    bool "Entrar a deep sleep entre ciclos (despertar por timer)"
+    default n
+    depends on PRUEBA_MODO_CICLO_NORMAL
 
-config PRUEBA_SENSOR_SEN0193_2
-    int "SEN0193 número 2 conectada (0=no, 1=sí)"
-    range 0 1
-    default 0
-
-config PRUEBA_SENSOR_SEN0193_3
-    int "SEN0193 número 3 conectada (0=no, 1=sí)"
-    range 0 1
-    default 0
-
-config PRUEBA_SENSOR_SEN0193_4
-    int "SEN0193 número 4 conectada (0=no, 1=sí)"
-    range 0 1
-    default 0
-
-config PRUEBA_CARGA_DIVISOR_BATERIA
-    int "Divisor de batería 220 kΩ + 100 kΩ conectado (0=no, 1=sí)"
-    range 0 1
-    default 0
-
-config PRUEBA_CARGA_TPS63020
-    int "TPS63020 en ruta de alimentación (0=no, 1=sí)"
-    range 0 1
-    default 0
-
-endmenu
-
-menu "04. Ahorro de energía"
-
-config PRUEBA_USAR_SUENO_PROFUNDO
-    int "Entrar a sueño profundo al terminar la ventana (0=no, 1=sí)"
-    range 0 1
-    default 0
-
-config PRUEBA_DURACION_SUENO_PROFUNDO_S
-    int "Duración del sueño profundo (s)"
+config PRUEBA_DURACION_DEEP_SLEEP_CICLO_S
+    int "Duración de deep sleep por ciclo (s)"
     range 1 86400
     default 600
+    depends on PRUEBA_MODO_CICLO_NORMAL && PRUEBA_CICLO_USAR_DEEP_SLEEP
+
+config PRUEBA_DEEP_SLEEP_DESPERTAR_TIMER
+    bool "Despertar por timer en la prueba de deep sleep"
+    default n
+    depends on PRUEBA_MODO_DEEP_SLEEP
+    help
+        Desactivado: permanece dormido hasta reset físico. Activado: despierta
+        por timer y vuelve a ejecutar esta prueba, con una ráfaga de arranque.
+
+config PRUEBA_DURACION_DEEP_SLEEP_TEST_S
+    int "Duración antes del despertar de prueba (s)"
+    range 1 86400
+    default 600
+    depends on PRUEBA_MODO_DEEP_SLEEP && PRUEBA_DEEP_SLEEP_DESPERTAR_TIMER
 
 endmenu
+
+config PRUEBA_LOG_LECTURAS
+    bool "Imprimir resultados de sensores por UART"
+    default y
+    depends on PRUEBA_MODO_CICLO_NORMAL
+    help
+        El tráfico UART cambia ligeramente la corriente. Apágalo para medir el
+        ciclo con menos actividad de consola; conserva el canal común a GND.
 
 endmenu

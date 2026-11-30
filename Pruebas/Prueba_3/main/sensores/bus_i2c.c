@@ -6,13 +6,8 @@
 #include "driver/i2c.h"
 #include "freertos/FreeRTOS.h"
 
-#if CONFIG_IDF_TARGET_ESP32C3
-#define PIN_SDA_I2C GPIO_NUM_5
-#define PIN_SCL_I2C GPIO_NUM_6
-#else
-#define PIN_SDA_I2C GPIO_NUM_21
-#define PIN_SCL_I2C GPIO_NUM_22
-#endif
+#define PIN_SDA_I2C ((gpio_num_t)CONFIG_PRUEBA_GPIO_I2C_SDA)
+#define PIN_SCL_I2C ((gpio_num_t)CONFIG_PRUEBA_GPIO_I2C_SCL)
 
 static bool s_i2c_iniciado;
 

@@ -1,146 +1,93 @@
-# Prueba 3: consumo del nodo
+# Prueba 3: consumo y ciclo de nodos
 
-Banco de pruebas ESP-IDF para ESP32-C3 SuperMini y ESP32-WROOM-32. Permite medir CPU activa, escucha/transmisión ESP-NOW, lecturas de sensores y sueño profundo por separado.
+Banco ESP-IDF aislado para caracterizar las placas de nodo. No modifica ni reemplaza `firmware/nodo` o `firmware/gateway`.
 
-## Estructura del firmware
+## Placa y perfil
 
-```text
-Prueba_3/
-├── CMakeLists.txt
-├── README.md
-└── main/
-    ├── inicio_prueba.c             # coordina la ventana activa y el estado final
-    ├── Kconfig.projbuild           # opciones 0/1 agrupadas por función
-    ├── configuracion/
-    │   └── configuracion_prueba.c/.h # convierte Kconfig en configuración común
-    ├── comunicacion/
-    │   └── prueba_espnow.c/.h      # inicia, escucha, transmite y apaga ESP-NOW
-    ├── sensores/
-    │   ├── lectura_dispositivos.c/.h # coordina las lecturas seleccionadas
-    │   ├── lectura_dht22.c/.h        # lectura digital y verificación de checksum
-    │   ├── lectura_veml7700.c/.h     # configuración y lectura de luz
-    │   ├── lectura_ads1115.c/.h      # conversión de una entrada analógica
-    │   └── bus_i2c.c/.h              # comunicación compartida con periféricos I2C
-    └── energia/
-        └── sueno_profundo.c/.h     # sueño profundo y despertar por temporizador
-```
+El target ESP-IDF elige la familia de placa; en `menuconfig` se elige el nodo/perfil:
 
-`inicio_prueba.c` coordina los módulos. La configuración y las implementaciones de ESP-NOW, sensores y energía quedan separadas para reutilizarlos al desarrollar el firmware.
+| Target | Perfil | Cargas que leerá el banco |
+|---|---|---|
+| `esp32c3` | Nodo 1 o 3 | DHT22; comparten el mismo montaje |
+| `esp32c3` | Nodo 2 | DHT22 + VEML7700 |
+| `esp32` | Nodo 4, DevKit/WROOM-32 | ADS1115 + cuatro canales SEN0193 |
 
-## Opciones del menú de configuración
+Selecciona el perfil en `Prueba 3 > Placa y perfil físico`. En C3 sin VEML7700, elige ID 1 o 3. Nodo 2 fija ID 2; DevKit fija ID 4. El perfil 4 lee ADC crudo y mV, no porcentaje de humedad. El firmware activo de nodo 4 aún no integra el driver ADS1115; aquí se usa el driver aislado del banco.
 
-Las opciones de activación son valores numéricos: **0 = apagado/no conectado**, **1 = encendido/conectado**. El ID de perfil y los tiempos son valores numéricos normales.
+## Modos
 
-### 01. Nodo y ventana de medición
+`Prueba 3 > Modo de prueba` ofrece modos excluyentes para que cada medición se interprete con claridad:
 
-| Opción | Uso |
-|---|---|
-| `PRUEBA_ID_NODO` | Identificador 1–4. |
-| `PRUEBA_PERFIL_NODO` | `1` C3 con DHT22; `2` C3 con DHT22 y VEML7700; `3` C3 con DHT22; `4` WROOM para humedad de sustrato. Solo identifica el montaje. |
-| `PRUEBA_CPU_ACTIVO` | `0/1`, carga de cálculo durante la ventana. |
-| `PRUEBA_TIEMPO_VENTANA_ACTIVA_S` | Segundos de actividad. `0` mantiene esta fase indefinidamente y no pasa a sueño profundo. |
-| `PRUEBA_ESPERA_INICIAL_S` | Pausa de laboratorio para conectar el medidor; no representa el tiempo de arranque posterior al sueño profundo. |
-| `PRUEBA_INTERVALO_LECTURAS_S` | Tiempo entre lecturas; por defecto son 600 s (10 minutos). La primera lectura ocurre al iniciar la ventana activa. |
+| Modo | Qué mantiene activo | Uso |
+|---|---|---|
+| CPU activa | Bucle de cálculo, sin radio ni lecturas por software | Estado CPU. Ventana por defecto 60 s; 0 = indefinida. Cede un tick cada segundo para que IDLE alimente el watchdog (99% de actividad con el tick configurado en esta PC). Sensores/ramas conectados pueden seguir consumiendo físicamente. |
+| ESP-NOW TX | Broadcast periódico, Wi-Fi sin ahorro de radio | Medir ráfagas TX. El intervalo es configurable. El retorno exitoso de `esp_now_send()` indica aceptación local, no recepción ni ACK. |
+| ESP-NOW RX | Radio escuchando continuamente | Medir escucha. Configura ventana finita o 0 para indefinida. Se cuentan tramas recibidas sin validar su contenido. |
+| Deep sleep sostenido | Radio y CPU dormidos | Por defecto no configura despertar: permanece dormido hasta reset físico. El timer es opcional; al vencer, el chip reinicia y vuelve a entrar a sueño, por lo que habrá ráfagas periódicas de arranque. |
+| Ciclo normal | Lectura del perfil y comunicación opcional | Lee sensores, puede enviar una trama y/o abrir ventana RX, apaga la radio y después espera o entra a deep sleep con timer. Tras TX conserva la radio activa por el margen configurable `Mantener radio activa después de transmitir` (100 ms iniciales). |
 
-### 02. Radio ESP-NOW
+Durante deep sleep, ESP-NOW está apagado y no puede recibir comandos. En un ciclo con RX, el gateway/par de prueba debe escuchar en el mismo canal y coincidir con la ventana. Si se activa TX y RX, el orden configurable elige RX→TX o TX→RX. El paquete es solo de laboratorio; no implementa el protocolo del producto ni confirma ACK.
 
-| Opción | Uso |
-|---|---|
-| `PRUEBA_ESPNOW_RECEPCION` | `0/1`, radio ESP-NOW activa y escuchando durante la ventana. No valida el contenido recibido. |
-| `PRUEBA_ESPNOW_TRANSMISION` | `0/1`, envío broadcast opcional para medir transmisión; sin confirmación ni validación. |
-| `PRUEBA_ESPNOW_CANAL` | Canal que deben compartir los equipos. |
-| `PRUEBA_ESPNOW_INTERVALO_TRANSMISION_MS` | Tiempo entre paquetes cuando la transmisión está activada. |
+En ciclo normal, `Espera entre lecturas` es la espera **después** del trabajo. Si se habilita deep sleep, su duración también se cuenta después de lectura/comunicación. El periodo real entre muestras incluye arranque, sensores, radio y la espera/sueño; no equivale automáticamente al número de segundos configurado ni a los intervalos propuestos en la hoja.
 
-La radio solo se inicializa cuando recepción o transmisión vale `1`. La transmisión está desactivada (`0`) por defecto. Cuando ambas opciones valen `0`, el consumo medido no incluye la radio ESP-NOW.
+El banco no corta la alimentación de DHT22, VEML7700, ADS1115 o SEN0193. Las rutinas activan lecturas disponibles; las cargas conectadas siguen en su rail entre lecturas. En particular, no supongas corriente cero de espera para SEN0193 si sigue conectado a 3,3 V. VEML7700 se apaga por registro tras leer. El ADS1115 hace conversiones single-shot a 128 SPS; no se convierte a humedad sin calibración.
 
-### 03. Sensores y cargas conectadas
+En `Sensores que se leerán en ciclo normal` puedes desactivar la lectura individual de DHT22, VEML7700, ADS1115 o canales SEN0193 para medir una rutina concreta. **Eso no desconecta su VCC**. Los modos CPU/TX/RX/sueño solo cambian actividad de firmware/radio; cualquier sensor que siga conectado físicamente permanece en la medición total. Para corriente propia de una rama, mide esa rama en serie con el equipo apagado o desconéctala físicamente de forma segura.
 
-| Opción | Carga que identifica |
-|---|---|
-| `PRUEBA_SENSOR_DHT22` | DHT22 |
-| `PRUEBA_SENSOR_VEML7700` | VEML7700, en el nodo de luz |
-| `PRUEBA_SENSOR_ADS1115` | ADS1115, previsto para el nodo de sustrato |
-| `PRUEBA_SENSOR_SEN0193_1` … `_4` | Cada sonda SEN0193 por separado |
-| `PRUEBA_CARGA_DIVISOR_BATERIA` | Divisor completo de 220 kΩ + 100 kΩ |
-| `PRUEBA_CARGA_TPS63020` | TPS63020 dentro de la ruta de alimentación |
+## Pines configurables
 
-Las opciones de sensores en `1` activan las rutinas de inicialización y lectura disponibles. El código lee el DHT22, el VEML7700 y los canales habilitados del ADS1115; las opciones del divisor y TPS63020 solo describen el montaje. Los capacitores y el interruptor no requieren una bandera de consumo independiente.
+`Prueba 3 > Pines` permite cambiar GPIO DHT22 y SDA/SCL I²C. Valores iniciales documentados:
 
-El SEN0193 se lee como valor ADC crudo y milivoltios mediante su canal del ADS1115; todavía no se convierte a porcentaje de humedad. Para leer SEN0193, activa tanto su opción individual como `PRUEBA_SENSOR_ADS1115`.
-
-### Pines provisionales para las pruebas
-
-| Señal | ESP32-C3 SuperMini | ESP32-WROOM-32 |
+| Señal | ESP32-C3 SuperMini | ESP32 DevKit/WROOM-32 |
 |---|---:|---:|
 | DHT22 datos | GPIO4 | GPIO4 |
-| I2C SDA | GPIO5 | GPIO21 |
-| I2C SCL | GPIO6 | GPIO22 |
-| ADS1115 | Dirección 0x48; A0–A3 para SEN0193 1–4 | Dirección 0x48; A0–A3 para SEN0193 1–4 |
-| VEML7700 | Dirección 0x10 | Dirección 0x10 |
+| I²C SDA | GPIO5 | GPIO21 |
+| I²C SCL | GPIO6 | GPIO22 |
+| ADS1115 | Dirección `0x48`, A0–A3 | Dirección `0x48`, A0–A3 |
+| VEML7700 | Dirección `0x10` | No forma parte del perfil 4 |
 
-Estos pines son valores iniciales tomados de la configuración previa y de conexiones habituales; confirma que coincidan con el cableado real antes de energizar. El DHT22 necesita una resistencia pull-up entre la línea de datos y 3.3 V. El VEML7700 se mide con ganancia 1 e integración de 100 ms. El voltaje del ADS1115 usa la escala configurada de ±4.096 V; son valores de lectura de prueba, no una calibración metrológica.
+Son valores iniciales del repositorio, no confirmación del cableado de tu unidad. Contrasta placa, GPIO, dirección, VCC y GND con el montaje real antes de energizar. Evita GPIO reservados para flash, pines de arranque no deseados y pines solo de entrada donde se requiera salida.
 
-### 04. Sueño profundo
+## Configurar y compilar sin tocar `sdkconfig` del repositorio
 
-| Opción | Uso |
-|---|---|
-| `PRUEBA_USAR_SUENO_PROFUNDO` | `0/1`, activa el sueño profundo al terminar la ventana. |
-| `PRUEBA_DURACION_SUENO_PROFUNDO_S` | Duración del sueño antes de reiniciar y comenzar otra corrida. |
+En esta PC, el lanzador `export.ps1` está incompleto porque falta el archivo de constraints de Python. El script `usar_prueba.ps1` apunta al Python y herramientas ya instalados, omite solo esa comprobación de constraints, y conserva builds/configuraciones en `%TEMP%`, separados para C3 y DevKit. No instala paquetes ni flashea.
 
-Al finalizar la ventana, el firmware detiene ESP-NOW/Wi-Fi antes de entrar a sueño profundo. Al despertar, el chip arranca el programa desde el inicio. Si el sueño profundo vale `0`, la ventana termina y la tarea de prueba queda suspendida.
+Desde PowerShell:
 
-## Perfiles de los cuatro nodos
+```powershell
+$repo = 'C:\Users\SUSHEMER\OneDrive\Documentos\GitHub\TECLA\INVERNADERO\TECLA_Inveradero_SE__v2'
+Set-Location "$repo\Pruebas\Prueba_3"
 
-| Nodo | Placa | Cargas del perfil |
-|---:|---|---|
-| 1 | ESP32-C3 SuperMini | DHT22 |
-| 2 | ESP32-C3 SuperMini | DHT22 y VEML7700 |
-| 3 | ESP32-C3 SuperMini | DHT22 |
-| 4 | ESP32-WROOM-32 | Cuatro SEN0193 y ADS1115 |
+# Abrir menú para C3; elige perfil/nodo, modo, cargas y pines.
+.\usar_prueba.ps1 -Target c3 -Accion menuconfig
+# Compilar el C3 usando esa configuración.
+.\usar_prueba.ps1 -Target c3 -Accion build
 
-El consumo del regulador, el divisor y los sensores cuenta solo si esos componentes están conectados al circuito alimentado durante la medición. La opción del divisor únicamente registra que está conectado; la lectura de voltaje de batería aún no está implementada. Las banderas de sensores activan las lecturas, pero no cortan su alimentación: el SEN0193 conectado a 3.3 V seguirá consumiendo durante el intervalo entre lecturas.
+# Nodo 4: configura y compila en su entorno ESP32 independiente.
+.\usar_prueba.ps1 -Target devkit -Accion menuconfig
+.\usar_prueba.ps1 -Target devkit -Accion build
+```
 
-## Combinaciones de medición
+La primera ejecución crea `%TEMP%\tecla-prueba3-c3` o `%TEMP%\tecla-prueba3-devkit`, copia allí `sdkconfig` como punto de partida y genera el target correcto. En C3 fija la cabecera de flash a 4 MiB, coincidente con el chip detectado en el log de esta placa. Los siguientes usos conservan el `sdkconfig` temporal de ese target; C3 y DevKit no comparten opciones. Si el archivo existente indica otro target, el script se detiene para no reemplazarlo. El binario de C3 queda en `%TEMP%\tecla-prueba3-c3\build\pruebas_consumo_esp32.bin`; el de Nodo 4 en `%TEMP%\tecla-prueba3-devkit\build\pruebas_consumo_esp32.bin`.
 
-| Prueba | CPU activo | recepción | transmisión | sueño profundo | Cargas externas |
-|---|---:|---:|---:|---:|---|
-| CPU con radio apagada | 1 | 0 | 0 | 0 | Todas en 0 |
-| Radio escuchando | 0 | 1 | 0 | 0 | Todas en 0 |
-| CPU y radio escuchando | 1 | 1 | 0 | 0 | Todas en 0 |
-| Transmisión opcional | 0 | 0 | 1 | 0 | Todas en 0 |
-| Sueño profundo de la placa sola | 0 | 0 | 0 | 1 | Todas en 0 |
-| Sueño profundo con una carga conectada | 0 | 0 | 0 | 1 | Solo la carga medida en 1 |
+No ejecutes `flash` hasta confirmar la placa, pines, sensores instalados y alimentación. Para leer logs sin alimentar por USB durante una prueba de corriente, usa UART con VBUS desconectado y tierra común, o desactiva `Imprimir resultados de sensores por UART`. Aun sin logs de sensores, la consola puede cambiar un poco la corriente; para medición estabilizada reduce la verbosidad de log tras comprobar la configuración.
 
-ESP-NOW no recibe instrucciones mientras el nodo está en sueño profundo: la radio está apagada. Para una prueba de espera, recepción debe estar en `1` y sueño profundo en `0`. La transmisión opcional no implica que se esté probando el protocolo de la aplicación.
+## Configuraciones sugeridas para las cuatro filas de estado
 
-Los tiempos se suceden: pausa inicial + ventana activa + sueño profundo + arranque. Por eso, un sueño de 600 s no produce por sí solo un intervalo de 600 s entre inicios de ventana. La pausa inicial puede ajustarse en `0` cuando el instrumento ya esté conectado.
+Compila cada modo desde `menuconfig`; conserva el mismo target/perfil y cambia solo el modo:
 
-## Comprobaciones realizadas
+| Fila a medir | Modo | Configuración clave |
+|---|---|---|
+| CPU activo | CPU activa | Radio y lecturas apagadas por el modo; ventana finita. |
+| ESP-NOW TX | ESP-NOW TX | Canal común, intervalo TX registrado, ventana finita; compañero en RX. |
+| ESP-NOW RX | ESP-NOW RX | Canal común, ventana finita; transmite un compañero. |
+| Deep Sleep | Deep sleep sostenido | Timer desactivado para no repetir arranques; usa reset físico para despertar. |
 
-Las banderas y los perfiles se comprobaron en seis configuraciones C3/WROOM con cabeceras simuladas de ESP-IDF. Esta comprobación de sintaxis no sustituye una compilación real ni pruebas físicas. En este entorno no está disponible `idf.py` ni el framework, por lo que la compilación ESP-IDF queda pendiente.
+Mide C3 y DevKit/WROOM por separado. Para nodo 1 y 3 elige el mismo perfil C3 sin luz y cambia ID. Nodo 2 requiere VEML7700. Nodo 4 elige target ESP32 y perfil ADS1115 + cuatro SEN0193. Si quieres revisar adquisición periódica, usa ciclo normal con intervalo breve y válido para el sensor; luego prueba comunicación con una sola dirección primero y TX+RX cuando el par esté sincronizado.
 
-## Registro de una corrida
+## Límites de interpretación
 
-| Dato | Valor |
-|---|---|
-| Nodo / perfil | |
-| Placa objetivo ESP-IDF (`esp32c3` / `esp32`) | |
-| Banderas CPU, recepción, transmisión y sueño profundo | |
-| Cargas con bandera `1` | |
-| Tensión y punto de alimentación | |
-| Corriente promedio estable | |
-| Pico observado | |
-| Instrumento y rango | |
-| Duración medida | |
-| Observaciones | |
-
-## Referencias y base del código
-
-- [`Prueba 1: ejemplo ESP-NOW del nodo`](../Prueba_1/Nodo/main/espnow_example_main.c)
-- [`Prueba 2: ESP-NOW del nodo`](../Prueba_2/Nodo_Negro/main/espnow_nodo.c), [`CMakeLists.txt`](../Prueba_2/Nodo_Negro/main/CMakeLists.txt) y [lectura DHT22 de referencia](../Prueba_2/Nodo_Negro/main/sensores.c).
-- [ADC de una conversión de ESP-IDF 5.4](https://docs.espressif.com/projects/esp-idf/en/v5.4/esp32/api-reference/peripherals/adc_oneshot.html) y [bus I2C de ESP-IDF 5.4](https://docs.espressif.com/projects/esp-idf/en/v5.4/esp32/api-reference/peripherals/i2c.html).
-- [Controlador ESP-IDF-lib para DHT22](https://components.espressif.com/components/esp-idf-lib/dht/versions/1.2.0/readme) y [referencia técnica del VEML7700](https://esp-idf-lib.github.io/veml7700/).
-- [Ejemplo oficial ESP-NOW de ESP-IDF](https://github.com/espressif/esp-idf/tree/master/examples/wifi/espnow) y [guía oficial ESP-NOW](https://docs.espressif.com/projects/esp-idf/en/latest/esp32/api-reference/network/esp_now.html).
-- [Modos de sueño ESP32-C3](https://docs.espressif.com/projects/esp-idf/en/latest/esp32c3/api-reference/system/sleep_modes.html): El sueño profundo apaga los periféricos inalámbricos y reinicia la aplicación al despertar.
-- [Optimización del tiempo de arranque ESP32-C3](https://docs.espressif.com/projects/esp-idf/en/release-v5.4/esp32c3/api-guides/performance/speed.html): opciones de registro y del cargador de arranque para reducir el tiempo de arranque.
-- Hojas de datos de [ESP32-C3](https://www.espressif.com/sites/default/files/documentation/esp32-c3_datasheet_en.pdf), [ESP32](https://www.espressif.com/sites/default/files/documentation/esp32_datasheet_en.pdf) y [ESP32-WROOM-32](https://www.espressif.com/sites/default/files/documentation/esp32-wroom-32_datasheet_en.pdf).
+- El multímetro en serie mide corriente de su tramo. La lectura en la entrada del sistema incluye placa, reguladores, sensores y ramas conectadas; no atribuyas ese total a una sola carga.
+- Un DMM común puede no capturar picos TX ni transitorios de arranque. Usa promedio documentado o instrumento con registro; no reportes el máximo de pantalla como pico real.
+- El deep sleep del banco es un estado de chip real, pero el firmware de nodo activo todavía no implementa el ciclo periódico de batería/sueño.
+- GPIO, rail y presencia física deben confirmarse antes de cada prueba. Este código no valida cableado ni protege frente a una conexión incorrecta.
