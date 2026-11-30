@@ -9,6 +9,11 @@ static bool mac_is_zero(const uint8_t mac[TECLA_WIRE_V3_MAC_BYTES])
     return aggregate == 0U;
 }
 
+static bool mac_is_unicast(const uint8_t mac[TECLA_WIRE_V3_MAC_BYTES])
+{
+    return !mac_is_zero(mac) && (mac[0] & 1U) == 0U;
+}
+
 static bool binding_matches(const tecla_wire_v3_gateway_dispatch_t *gateway,
                             uint32_t firmware_node_id,
                             const uint8_t source_mac[TECLA_WIRE_V3_MAC_BYTES])
@@ -19,6 +24,18 @@ static bool binding_matches(const tecla_wire_v3_gateway_dispatch_t *gateway,
             memcmp(binding->mac, source_mac, TECLA_WIRE_V3_MAC_BYTES) == 0) return true;
     }
     return false;
+}
+
+static int binding_index(const tecla_wire_v3_gateway_dispatch_t *gateway,
+                         uint32_t firmware_node_id,
+                         const uint8_t source_mac[TECLA_WIRE_V3_MAC_BYTES])
+{
+    for (uint8_t i = 0U; i < gateway->binding_count; ++i) {
+        const tecla_wire_v3_binding_t *binding = &gateway->bindings[i];
+        if (binding->firmware_node_id == firmware_node_id &&
+            memcmp(binding->mac, source_mac, TECLA_WIRE_V3_MAC_BYTES) == 0) return (int)i;
+    }
+    return -1;
 }
 
 static bool same_identity(const tecla_wire_v3_frame_view_t *a,
@@ -62,9 +79,8 @@ tecla_wire_v3_dispatch_status_t tecla_wire_v3_gateway_dispatch_init(
         return TECLA_WIRE_V3_DISPATCH_INVALID_ARGUMENT;
     if (binding_count > TECLA_WIRE_V3_MAX_BINDINGS)
         return TECLA_WIRE_V3_DISPATCH_CONFIG_ERROR;
-    memset(gateway, 0, sizeof(*gateway));
     for (uint8_t i = 0U; i < binding_count; ++i) {
-        if (bindings[i].firmware_node_id == 0U || mac_is_zero(bindings[i].mac))
+        if (bindings[i].firmware_node_id == 0U || !mac_is_unicast(bindings[i].mac))
             return TECLA_WIRE_V3_DISPATCH_CONFIG_ERROR;
         for (uint8_t j = 0U; j < i; ++j) {
             if (bindings[i].firmware_node_id == bindings[j].firmware_node_id ||
@@ -74,11 +90,184 @@ tecla_wire_v3_dispatch_status_t tecla_wire_v3_gateway_dispatch_init(
             }
         }
     }
-    if (binding_count != 0U) {
-        memcpy(gateway->bindings, bindings,
-               (size_t)binding_count * sizeof(bindings[0]));
-    }
+    memset(gateway, 0, sizeof(*gateway));
+    if (binding_count != 0U) memcpy(gateway->bindings, bindings, (size_t)binding_count * sizeof(bindings[0]));
     gateway->binding_count = binding_count;
+    return TECLA_WIRE_V3_DISPATCH_ACCEPTED;
+}
+
+tecla_wire_v3_dispatch_status_t tecla_wire_v3_gateway_dispatch_set_bindings(
+    tecla_wire_v3_gateway_dispatch_t *gateway,
+    const tecla_wire_v3_binding_t *bindings,
+    uint8_t binding_count)
+{
+    if (gateway == NULL || (binding_count != 0U && bindings == NULL))
+        return TECLA_WIRE_V3_DISPATCH_INVALID_ARGUMENT;
+    if (binding_count > TECLA_WIRE_V3_MAX_BINDINGS)
+        return TECLA_WIRE_V3_DISPATCH_CONFIG_ERROR;
+    for (uint8_t i = 0U; i < binding_count; ++i) {
+        if (bindings[i].firmware_node_id == 0U || !mac_is_unicast(bindings[i].mac))
+            return TECLA_WIRE_V3_DISPATCH_CONFIG_ERROR;
+        for (uint8_t j = 0U; j < i; ++j) {
+            if (bindings[i].firmware_node_id == bindings[j].firmware_node_id ||
+                memcmp(bindings[i].mac, bindings[j].mac, TECLA_WIRE_V3_MAC_BYTES) == 0)
+                return TECLA_WIRE_V3_DISPATCH_CONFIG_ERROR;
+        }
+    }
+    memset(gateway->bindings, 0, sizeof(gateway->bindings));
+    memset(gateway->management, 0, sizeof(gateway->management));
+    if (binding_count != 0U) memcpy(gateway->bindings, bindings, (size_t)binding_count * sizeof(bindings[0]));
+    gateway->binding_count = binding_count;
+    return TECLA_WIRE_V3_DISPATCH_ACCEPTED;
+}
+
+tecla_wire_v3_dispatch_status_t tecla_wire_v3_gateway_observe_capabilities(
+    const tecla_wire_v3_gateway_dispatch_t *gateway,
+    const uint8_t source_mac[TECLA_WIRE_V3_MAC_BYTES],
+    const uint8_t *frame, size_t frame_len,
+    tecla_wire_v3_header_t *header_out,
+    tecla_wire_v3_capabilities_t *capabilities_out)
+{
+    if (gateway == NULL || source_mac == NULL || frame == NULL ||
+        header_out == NULL || capabilities_out == NULL)
+        return TECLA_WIRE_V3_DISPATCH_INVALID_ARGUMENT;
+    tecla_wire_v3_header_t header;
+    tecla_wire_v3_message_t message;
+    if (tecla_wire_v3_decode_typed(frame, frame_len, &header, &message) != TECLA_WIRE_V3_OK)
+        return TECLA_WIRE_V3_DISPATCH_MALFORMED;
+    if (header.type != TECLA_WIRE_V3_CAPABILITIES)
+        return TECLA_WIRE_V3_DISPATCH_NOT_CAPABILITIES;
+    if (!binding_matches(gateway, header.firmware_node_id, source_mac))
+        return TECLA_WIRE_V3_DISPATCH_UNAUTHORIZED;
+    *header_out = header;
+    *capabilities_out = message.capabilities;
+    return TECLA_WIRE_V3_DISPATCH_ACCEPTED;
+}
+
+tecla_wire_v3_dispatch_status_t tecla_wire_v3_gateway_dispatch_management(
+    tecla_wire_v3_gateway_dispatch_t *gateway,
+    const uint8_t source_mac[TECLA_WIRE_V3_MAC_BYTES],
+    const uint8_t *heartbeat_frame, size_t heartbeat_len,
+    uint8_t decision_reason,
+    uint8_t *response_action_out,
+    uint8_t *response_reason_out,
+    tecla_wire_v3_ack_send_fn send_response,
+    void *send_context)
+{
+    if (gateway == NULL || source_mac == NULL || heartbeat_frame == NULL ||
+        response_action_out == NULL || response_reason_out == NULL ||
+        send_response == NULL ||
+        (decision_reason != TECLA_WIRE_V3_REASON_NONE &&
+         decision_reason != TECLA_WIRE_V3_REASON_SAMPLE_NOT_DUE &&
+         decision_reason != TECLA_WIRE_V3_REASON_NODE_INACTIVE &&
+         decision_reason != TECLA_WIRE_V3_REASON_NODE_MAINTENANCE &&
+         decision_reason != TECLA_WIRE_V3_REASON_INVALID_NODE_MODE))
+        return TECLA_WIRE_V3_DISPATCH_INVALID_ARGUMENT;
+    tecla_wire_v3_header_t header;
+    tecla_wire_v3_message_t message;
+    if (tecla_wire_v3_decode_typed(heartbeat_frame, heartbeat_len,
+            &header, &message) != TECLA_WIRE_V3_OK)
+        return TECLA_WIRE_V3_DISPATCH_MALFORMED;
+    if (header.type != TECLA_WIRE_V3_HEARTBEAT)
+        return TECLA_WIRE_V3_DISPATCH_NOT_HEARTBEAT;
+    const int index = binding_index(gateway, header.firmware_node_id, source_mac);
+    if (index < 0) return TECLA_WIRE_V3_DISPATCH_UNAUTHORIZED;
+
+    tecla_wire_v3_management_session_t *session = &gateway->management[index];
+    if (session->valid && memcmp(session->boot_id, header.boot_id, 16U) == 0) {
+        if (header.seq == session->wake_seq) {
+            if (session->request_frame_len != heartbeat_len ||
+                memcmp(session->request_frame, heartbeat_frame, heartbeat_len) != 0)
+                return TECLA_WIRE_V3_DISPATCH_SEQUENCE_CONFLICT;
+            *response_action_out = session->action;
+            *response_reason_out = session->reason;
+            return send_response(send_context, source_mac, session->response_frame,
+                                 session->response_frame_len)
+                ? TECLA_WIRE_V3_DISPATCH_DUPLICATE
+                : TECLA_WIRE_V3_DISPATCH_ACK_TX_FAILED;
+        }
+        if (header.seq < session->wake_seq)
+            return TECLA_WIRE_V3_DISPATCH_STALE_SEQUENCE;
+    }
+
+    uint8_t action = TECLA_WIRE_V3_SAMPLE_SKIP;
+    uint8_t reason = decision_reason == TECLA_WIRE_V3_REASON_NONE
+        ? TECLA_WIRE_V3_REASON_SAMPLE_NOT_DUE : decision_reason;
+    if (message.heartbeat.effective_mode == 2U) {
+        reason = TECLA_WIRE_V3_REASON_NODE_INACTIVE;
+    } else if (message.heartbeat.effective_mode == 3U) {
+        reason = TECLA_WIRE_V3_REASON_NODE_MAINTENANCE;
+    } else if (message.heartbeat.effective_mode == 1U &&
+               decision_reason == TECLA_WIRE_V3_REASON_NONE) {
+        action = TECLA_WIRE_V3_SAMPLE_REQUEST;
+        reason = TECLA_WIRE_V3_REASON_NONE;
+    } else if (message.heartbeat.effective_mode != 1U) {
+        reason = TECLA_WIRE_V3_REASON_INVALID_NODE_MODE;
+    }
+
+    tecla_wire_v3_header_t response_header = header;
+    response_header.type = TECLA_WIRE_V3_MANAGEMENT_RESPONSE;
+    tecla_wire_v3_message_t response_message = {0};
+    response_message.management_response.action = action;
+    response_message.management_response.reason = reason;
+    tecla_wire_v3_management_session_t next = {0};
+    next.valid = true;
+    memcpy(next.boot_id, header.boot_id, sizeof(next.boot_id));
+    next.wake_seq = header.seq;
+    next.action = action;
+    next.reason = reason;
+    if (heartbeat_len > sizeof(next.request_frame))
+        return TECLA_WIRE_V3_DISPATCH_MALFORMED;
+    memcpy(next.request_frame, heartbeat_frame, heartbeat_len);
+    next.request_frame_len = (uint16_t)heartbeat_len;
+    size_t response_frame_len = 0U;
+    if (tecla_wire_v3_encode_typed(&response_header, &response_message,
+            next.response_frame, sizeof(next.response_frame),
+            &response_frame_len) != TECLA_WIRE_V3_OK ||
+        response_frame_len > UINT16_MAX) {
+        return TECLA_WIRE_V3_DISPATCH_MALFORMED;
+    }
+    next.response_frame_len = (uint16_t)response_frame_len;
+    gateway->management[index] = next;
+    *response_action_out = next.action;
+    *response_reason_out = next.reason;
+    return send_response(send_context, source_mac, next.response_frame,
+                         next.response_frame_len)
+        ? TECLA_WIRE_V3_DISPATCH_ACCEPTED
+        : TECLA_WIRE_V3_DISPATCH_ACK_TX_FAILED;
+}
+
+tecla_wire_v3_dispatch_status_t tecla_wire_v3_gateway_accept_management_ack(
+    tecla_wire_v3_gateway_dispatch_t *gateway,
+    const uint8_t source_mac[TECLA_WIRE_V3_MAC_BYTES],
+    const uint8_t *ack_frame, size_t ack_len,
+    tecla_wire_v3_header_t *header_out,
+    tecla_wire_v3_management_ack_t *ack_out)
+{
+    if (gateway == NULL || source_mac == NULL || ack_frame == NULL ||
+        header_out == NULL || ack_out == NULL)
+        return TECLA_WIRE_V3_DISPATCH_INVALID_ARGUMENT;
+    tecla_wire_v3_header_t header;
+    tecla_wire_v3_message_t message;
+    if (tecla_wire_v3_decode_typed(ack_frame, ack_len, &header, &message) != TECLA_WIRE_V3_OK)
+        return TECLA_WIRE_V3_DISPATCH_MALFORMED;
+    if (header.type != TECLA_WIRE_V3_MANAGEMENT_ACK)
+        return TECLA_WIRE_V3_DISPATCH_NOT_MANAGEMENT_ACK;
+    const int index = binding_index(gateway, header.firmware_node_id, source_mac);
+    if (index < 0) return TECLA_WIRE_V3_DISPATCH_UNAUTHORIZED;
+    tecla_wire_v3_management_session_t *session = &gateway->management[index];
+    if (!session->valid || session->wake_seq != header.seq ||
+        memcmp(session->boot_id, header.boot_id, sizeof(session->boot_id)) != 0 ||
+        session->action != message.management_ack.action)
+        return TECLA_WIRE_V3_DISPATCH_ACK_MISMATCH;
+    if (session->ack_stage != 0U &&
+        (session->ack_stage != message.management_ack.stage ||
+         session->ack_reason != message.management_ack.reason))
+        return TECLA_WIRE_V3_DISPATCH_ACK_MISMATCH;
+    session->ack_stage = message.management_ack.stage;
+    session->ack_reason = message.management_ack.reason;
+    *header_out = header;
+    *ack_out = message.management_ack;
     return TECLA_WIRE_V3_DISPATCH_ACCEPTED;
 }
 

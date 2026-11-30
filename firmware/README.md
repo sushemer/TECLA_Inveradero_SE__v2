@@ -1,18 +1,7 @@
 # Firmware del sistema de invernadero
 
-Esta carpeta contiene los proyectos ESP-IDF del gateway y los nodos, además del protocolo común. Este estado describe la prueba local de los nodos 2 y 4.
+El estado de los targets y sus límites está en [STATUS_CANDIDATO.md](STATUS_CANDIDATO.md). Esta carpeta contiene dos proyectos ESP-IDF (`nodo/`, `gateway/`) y componentes compartidos host-testables (`protocol/v3/`, `comun/operacion/`). Los prototipos en `Pruebas/` no forman parte de esos targets.
 
-## Prueba local preparada
+El nodo activo carga `firmware_node_id` provisionado desde NVS, separado del perfil de hardware, la MAC STA y los IDs SQL. La telemetría v2 del gateway usa la API legacy y conserva su ACK tras HTTP 2xx; el receptor v3 experimental está detrás de Kconfig y su ACK solo significa que el frame quedó en un buffer RAM local. No se debe interpretar como persistencia ni como entrega a la API.
 
-- Nodo 2: ESP32-C3, DHT22 y VEML7700.
-- Nodo 4: ESP32-WROOM, cuatro SEN0193 conectados a un ADS1115.
-- Gateway: ESP32-WROOM, recepción ESP-NOW y envío HTTP a `POST /api/lecturas`.
-- El gateway acepta sólo las MAC configuradas y envía ACK cuando el backend responde 2xx. La cola admite ocho tramas en RAM; un reinicio pierde las pendientes.
-- El ADS1115 reporta mV sin calibrar, no porcentajes de humedad.
-- Canal inicial de plantillas: 1. Router, gateway y nodos deben usar el mismo canal de 2.4 GHz.
-
-## Pendiente
-
-El servidor HTTP de diagnóstico, configuración remota, actuadores, CRC, persistencia de cola y pruebas físicas no forman parte de esta preparación.
-
-Las MAC STA, credenciales Wi-Fi e IP del servidor se completan localmente antes de compilar. Las plantillas están en `nodo/src/configuracion/` y `gateway/src/config/`.
+No se han completado compilación ESP-IDF ni pruebas físicas. Mientras tanto, este software es un **candidato de firmware**. Las MAC reales se completan localmente al leer cada placa; los valores cero de los headers de ejemplo son marcadores.

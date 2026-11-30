@@ -57,14 +57,24 @@ void app_main(void)
              (unsigned)configuracion_remota.estado_operativo);
 
 #if defined(CONFIG_TECLA_NODE_WIRE_V3_RADIO) && CONFIG_TECLA_NODE_WIRE_V3_RADIO
-    bool radio_v3_ready = false;
-    if (configuracion_remota.estado_operativo == TECLA_NODO_OPERATIVO) {
-        const esp_err_t radio_err = tecla_node_wire_v3_radio_start(firmware_node_id);
-        radio_v3_ready = radio_err == ESP_OK;
-        if (!radio_v3_ready) {
-            ESP_LOGE(TAG, "ESP-NOW v3 no disponible; se mantienen lecturas locales: %s",
-                     esp_err_to_name(radio_err));
-        }
+    const esp_err_t radio_start_err = tecla_node_wire_v3_radio_start(firmware_node_id);
+    if (radio_start_err != ESP_OK) {
+        ESP_LOGE(TAG, "ESP-NOW v3 no disponible; no se mide sin instrucción del gateway: %s",
+                 esp_err_to_name(radio_start_err));
+        return;
+    }
+    bool sample_requested = false;
+    uint32_t wake_seq = 0U;
+    const esp_err_t rendezvous_err = tecla_node_wire_v3_radio_rendezvous(
+        &configuracion_remota, &sample_requested, &wake_seq);
+    if (rendezvous_err != ESP_OK) {
+        ESP_LOGE(TAG, "No hubo respuesta válida del gateway durante la ventana de gestión: %s",
+                 esp_err_to_name(rendezvous_err));
+        return;
+    }
+    if (!sample_requested) {
+        ESP_LOGI(TAG, "El gateway confirmó que no toca tomar una lectura en este despertar");
+        return;
     }
 #endif
 
@@ -90,13 +100,11 @@ void app_main(void)
     ESP_ERROR_CHECK(tecla_leer_sensores(&resultado, &configuracion_remota));
     ESP_LOGI(TAG, "Nodo inicializado; lecturas preparadas: %u", (unsigned) resultado.cantidad);
 #if defined(CONFIG_TECLA_NODE_WIRE_V3_RADIO) && CONFIG_TECLA_NODE_WIRE_V3_RADIO
-    if (radio_v3_ready) {
-        const esp_err_t radio_err = tecla_node_wire_v3_radio_send_sample(
-            &configuracion_remota, &resultado);
-        if (radio_err != ESP_OK) {
-            ESP_LOGE(TAG, "Muestra v3 sin ACK de aplicación confirmado: %s",
-                     esp_err_to_name(radio_err));
-        }
+    const esp_err_t radio_err = tecla_node_wire_v3_radio_send_sample(
+        &configuracion_remota, &resultado, wake_seq);
+    if (radio_err != ESP_OK) {
+        ESP_LOGE(TAG, "Muestra v3 sin ACK de aplicación confirmado: %s",
+                 esp_err_to_name(radio_err));
     }
 #endif
 }

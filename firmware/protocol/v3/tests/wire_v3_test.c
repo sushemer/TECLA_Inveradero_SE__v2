@@ -99,6 +99,13 @@ int main(void)
     init_header(&h,TECLA_WIRE_V3_MANIFEST_ACK); memset(p,0,66U);p[0]=0x56U;p[32]=0x78U;p[64]=1U;
     roundtrip(&h,p,66U,94U);
 
+    init_header(&h,TECLA_WIRE_V3_MANAGEMENT_RESPONSE);
+    p[0]=TECLA_WIRE_V3_SAMPLE_REQUEST;p[1]=TECLA_WIRE_V3_REASON_NONE;
+    roundtrip(&h,p,2U,30U);
+    init_header(&h,TECLA_WIRE_V3_MANAGEMENT_ACK);
+    p[0]=TECLA_WIRE_V3_SAMPLE_REQUEST;p[1]=TECLA_WIRE_V3_MANAGEMENT_ACK_RECEIVED;p[2]=0U;
+    roundtrip(&h,p,3U,31U);
+
     uint8_t frame[251]={0}; size_t frame_len=0U; tecla_wire_v3_frame_view_t view;
     init_header(&h,TECLA_WIRE_V3_HEARTBEAT); memset(p,0,222U);
     /* A valid frame at the ESP-NOW v1 app-data limit is intentionally not a valid
@@ -207,6 +214,24 @@ int main(void)
     memset(&typed, 0, sizeof(typed)); init_header(&h, TECLA_WIRE_V3_MANIFEST_ACK);
     typed.manifest_ack.stage = 1U;
     assert(typed_roundtrip(&h, &typed, &decoded) == 94U);
+
+    memset(&typed, 0, sizeof(typed)); init_header(&h, TECLA_WIRE_V3_MANAGEMENT_RESPONSE);
+    typed.management_response.action = TECLA_WIRE_V3_SAMPLE_REQUEST;
+    assert(typed_roundtrip(&h, &typed, &decoded) == 30U);
+    assert(decoded.management_response.action == TECLA_WIRE_V3_SAMPLE_REQUEST &&
+           decoded.management_response.reason == TECLA_WIRE_V3_REASON_NONE);
+
+    memset(&typed, 0, sizeof(typed)); init_header(&h, TECLA_WIRE_V3_MANAGEMENT_ACK);
+    typed.management_ack.action = TECLA_WIRE_V3_SAMPLE_REQUEST;
+    typed.management_ack.stage = TECLA_WIRE_V3_MANAGEMENT_ACK_RECEIVED;
+    assert(typed_roundtrip(&h, &typed, &decoded) == 31U);
+    assert(decoded.management_ack.stage == TECLA_WIRE_V3_MANAGEMENT_ACK_RECEIVED);
+
+    typed.management_ack.reason = TECLA_WIRE_V3_REASON_SAMPLE_NOT_DUE;
+    uint8_t invalid_management_frame[TECLA_WIRE_V3_MAX_FRAME_SIZE];
+    size_t invalid_management_len = 0U;
+    assert(tecla_wire_v3_encode_typed(&h, &typed, invalid_management_frame,
+        sizeof(invalid_management_frame), &invalid_management_len) == TECLA_WIRE_V3_ERR_FIELD);
 
     puts("PASS wire_v3_bytewise_golden_lengths_offsets_malformed_limit");
     return 0;

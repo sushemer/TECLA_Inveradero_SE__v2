@@ -4,7 +4,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#define TECLA_RSSI_MONITOR_MAX_NODES 8U
+#define TECLA_RSSI_MONITOR_MAX_NODES 12U
 #define TECLA_RSSI_MONITOR_WINDOW_SIZE 16U
 
 typedef struct {

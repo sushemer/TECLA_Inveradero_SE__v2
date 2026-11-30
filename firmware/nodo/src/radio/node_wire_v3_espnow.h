@@ -8,8 +8,15 @@
 #include "../sensors/lectura_sensores.h"
 
 esp_err_t tecla_node_wire_v3_radio_start(uint32_t firmware_node_id);
+/* Announces the compiled sensor capabilities, sends one wake HEARTBEAT, and
+ * waits a bounded window for the gateway's correlated sample/skip response. */
+esp_err_t tecla_node_wire_v3_radio_rendezvous(
+    const tecla_configuracion_nodo_t *configuration,
+    bool *sample_requested,
+    uint32_t *wake_seq);
 esp_err_t tecla_node_wire_v3_radio_send_sample(
     const tecla_configuracion_nodo_t *configuration,
-    const tecla_resultado_sensores_t *sample);
+    const tecla_resultado_sensores_t *sample,
+    uint32_t wake_seq);
 
 #endif

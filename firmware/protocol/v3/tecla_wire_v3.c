@@ -198,6 +198,19 @@ static bool validate_payload(uint8_t type, const uint8_t *p, size_t n)
     case TECLA_WIRE_V3_MANIFEST_ACK:
         return n == 66U && p[64] >= 1U && p[64] <= 2U &&
                ((p[64] == 1U) == (p[65] == 0U));
+    case TECLA_WIRE_V3_MANAGEMENT_RESPONSE:
+        return n == 2U && p[0] >= TECLA_WIRE_V3_SAMPLE_REQUEST &&
+               p[0] <= TECLA_WIRE_V3_SAMPLE_SKIP &&
+               ((p[0] == TECLA_WIRE_V3_SAMPLE_REQUEST) ==
+                (p[1] == TECLA_WIRE_V3_REASON_NONE)) &&
+               p[1] <= TECLA_WIRE_V3_REASON_INVALID_NODE_MODE;
+    case TECLA_WIRE_V3_MANAGEMENT_ACK:
+        return n == 3U && p[0] >= TECLA_WIRE_V3_SAMPLE_REQUEST &&
+               p[0] <= TECLA_WIRE_V3_SAMPLE_SKIP &&
+               p[1] >= TECLA_WIRE_V3_MANAGEMENT_ACK_RECEIVED &&
+               p[1] <= TECLA_WIRE_V3_MANAGEMENT_ACK_REJECTED &&
+               ((p[1] == TECLA_WIRE_V3_MANAGEMENT_ACK_RECEIVED) == (p[2] == 0U)) &&
+               p[2] <= TECLA_WIRE_V3_REASON_INVALID_NODE_MODE;
     default:
         return false;
     }
@@ -222,7 +235,7 @@ tecla_wire_v3_status_t tecla_wire_v3_encode(
     if (header->firmware_node_id == 0U || header->seq == 0U || header->seq == UINT32_MAX ||
         !uuid_is_rfc4122(header->boot_id)) return TECLA_WIRE_V3_ERR_FIELD;
     if (header->type < TECLA_WIRE_V3_CAPABILITIES ||
-        header->type > TECLA_WIRE_V3_MANIFEST_ACK) return TECLA_WIRE_V3_ERR_TYPE;
+        header->type > TECLA_WIRE_V3_MANAGEMENT_ACK) return TECLA_WIRE_V3_ERR_TYPE;
     if (payload_len > TECLA_WIRE_V3_MAX_FRAME_SIZE - TECLA_WIRE_V3_HEADER_SIZE ||
         payload_len > UINT16_MAX - TECLA_WIRE_V3_HEADER_SIZE)
         return TECLA_WIRE_V3_ERR_LENGTH;
@@ -245,7 +258,7 @@ tecla_wire_v3_status_t tecla_wire_v3_decode(
         return TECLA_WIRE_V3_ERR_LENGTH;
     if (frame[0] != TECLA_WIRE_V3_VERSION) return TECLA_WIRE_V3_ERR_VERSION;
     if (frame[1] < TECLA_WIRE_V3_CAPABILITIES ||
-        frame[1] > TECLA_WIRE_V3_MANIFEST_ACK) return TECLA_WIRE_V3_ERR_TYPE;
+        frame[1] > TECLA_WIRE_V3_MANAGEMENT_ACK) return TECLA_WIRE_V3_ERR_TYPE;
     if (read_u16(frame + 2U) != frame_len) return TECLA_WIRE_V3_ERR_LENGTH;
     if (read_u32(frame + 4U) == 0U || !uuid_is_rfc4122(frame + 8U) ||
         read_u32(frame + 24U) == 0U || read_u32(frame + 24U) == UINT32_MAX)
@@ -397,6 +410,17 @@ tecla_wire_v3_status_t tecla_wire_v3_encode_typed(
         payload[65] = message->manifest_ack.reason;
         payload_len = 66U;
         break;
+    case TECLA_WIRE_V3_MANAGEMENT_RESPONSE:
+        payload[0] = message->management_response.action;
+        payload[1] = message->management_response.reason;
+        payload_len = 2U;
+        break;
+    case TECLA_WIRE_V3_MANAGEMENT_ACK:
+        payload[0] = message->management_ack.action;
+        payload[1] = message->management_ack.stage;
+        payload[2] = message->management_ack.reason;
+        payload_len = 3U;
+        break;
     default:
         return TECLA_WIRE_V3_ERR_TYPE;
     }
@@ -503,6 +527,15 @@ tecla_wire_v3_status_t tecla_wire_v3_decode_typed(
         memcpy(message_out->manifest_ack.assignment_revision, p + 32U, 32U);
         message_out->manifest_ack.stage = p[64];
         message_out->manifest_ack.reason = p[65];
+        break;
+    case TECLA_WIRE_V3_MANAGEMENT_RESPONSE:
+        message_out->management_response.action = p[0];
+        message_out->management_response.reason = p[1];
+        break;
+    case TECLA_WIRE_V3_MANAGEMENT_ACK:
+        message_out->management_ack.action = p[0];
+        message_out->management_ack.stage = p[1];
+        message_out->management_ack.reason = p[2];
         break;
     default:
         return TECLA_WIRE_V3_ERR_TYPE;

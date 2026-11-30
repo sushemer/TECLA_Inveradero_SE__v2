@@ -20,8 +20,29 @@ typedef enum {
     TECLA_WIRE_V3_COMMAND_CONFIG = 5,
     TECLA_WIRE_V3_COMMAND_ACK = 6,
     TECLA_WIRE_V3_MANIFEST_CONFIG = 7,
-    TECLA_WIRE_V3_MANIFEST_ACK = 8
+    TECLA_WIRE_V3_MANIFEST_ACK = 8,
+    TECLA_WIRE_V3_MANAGEMENT_RESPONSE = 9,
+    TECLA_WIRE_V3_MANAGEMENT_ACK = 10
 } tecla_wire_v3_type_t;
+
+typedef enum {
+    TECLA_WIRE_V3_SAMPLE_REQUEST = 1,
+    TECLA_WIRE_V3_SAMPLE_SKIP = 2
+} tecla_wire_v3_management_action_t;
+
+typedef enum {
+    TECLA_WIRE_V3_MANAGEMENT_ACK_RECEIVED = 1,
+    TECLA_WIRE_V3_MANAGEMENT_ACK_REJECTED = 2
+} tecla_wire_v3_management_ack_stage_t;
+
+typedef enum {
+    TECLA_WIRE_V3_REASON_NONE = 0,
+    TECLA_WIRE_V3_REASON_SAMPLE_NOT_DUE = 1,
+    TECLA_WIRE_V3_REASON_NODE_INACTIVE = 2,
+    TECLA_WIRE_V3_REASON_NODE_MAINTENANCE = 3,
+    TECLA_WIRE_V3_REASON_UNSUPPORTED_ACTION = 4,
+    TECLA_WIRE_V3_REASON_INVALID_NODE_MODE = 5
+} tecla_wire_v3_management_reason_t;
 
 typedef enum {
     TECLA_WIRE_V3_OK = 0,
@@ -139,6 +160,21 @@ typedef struct {
     uint8_t reason;
 } tecla_wire_v3_manifest_ack_t;
 
+/* A response echoes the HEARTBEAT boot_id/seq. It is a one-wake instruction,
+ * not a durable command and not a promise that a sample was received. */
+typedef struct {
+    uint8_t action;
+    uint8_t reason;
+} tecla_wire_v3_management_response_t;
+
+/* The node reports that it received/accepted or rejected the instruction.
+ * A requested sample is separately confirmed by the later TELEMETRY frame. */
+typedef struct {
+    uint8_t action;
+    uint8_t stage;
+    uint8_t reason;
+} tecla_wire_v3_management_ack_t;
+
 typedef union {
     tecla_wire_v3_capabilities_t capabilities;
     tecla_wire_v3_heartbeat_t heartbeat;
@@ -148,6 +184,8 @@ typedef union {
     tecla_wire_v3_command_ack_t command_ack;
     tecla_wire_v3_manifest_config_t manifest_config;
     tecla_wire_v3_manifest_ack_t manifest_ack;
+    tecla_wire_v3_management_response_t management_response;
+    tecla_wire_v3_management_ack_t management_ack;
 } tecla_wire_v3_message_t;
 
 /* Encode/decode the 28-byte envelope bytewise; payload layouts are validated
@@ -159,7 +197,7 @@ tecla_wire_v3_status_t tecla_wire_v3_encode(
 tecla_wire_v3_status_t tecla_wire_v3_decode(
     const uint8_t *frame, size_t frame_len, tecla_wire_v3_frame_view_t *out);
 
-/* Typed builders/parsers for the eight v3 payloads. */
+/* Typed builders/parsers for the v3 payloads. */
 tecla_wire_v3_status_t tecla_wire_v3_encode_typed(
     const tecla_wire_v3_header_t *header, const tecla_wire_v3_message_t *message,
     uint8_t *out, size_t out_capacity, size_t *out_len);

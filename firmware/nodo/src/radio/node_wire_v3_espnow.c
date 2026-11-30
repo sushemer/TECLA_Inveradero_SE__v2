@@ -28,6 +28,8 @@
 #define NODE_V3_RX_QUEUE_LENGTH 4U
 #define NODE_V3_MAX_RETRIES 2U
 #define NODE_V3_RETRY_BACKOFF_MS 250U
+#define NODE_V3_MANAGEMENT_WINDOW_MS 5000U
+#define NODE_V3_MANAGEMENT_RETRY_MS 1500U
 
 typedef struct {
     uint8_t source_mac[ESP_NOW_ETH_ALEN];
@@ -37,11 +39,18 @@ typedef struct {
 
 static const char *TAG = "node_wire_v3";
 static uint32_t s_firmware_node_id;
-static uint32_t s_telemetry_seq;
+static uint32_t s_management_seq;
 static uint8_t s_boot_id[16];
 static uint8_t s_gateway_mac[ESP_NOW_ETH_ALEN];
 static QueueHandle_t s_rx_queue;
 static bool s_radio_ready;
+
+static void generate_boot_id(uint8_t out[16])
+{
+    esp_fill_random(out, 16U);
+    out[6] = (uint8_t)((out[6] & 0x0FU) | 0x40U);
+    out[8] = (uint8_t)((out[8] & 0x3FU) | 0x80U);
+}
 
 static bool mac_is_configured_unicast(const uint8_t mac[ESP_NOW_ETH_ALEN])
 {
@@ -102,9 +111,7 @@ static esp_err_t initialize_radio(uint32_t firmware_node_id)
     if ((err = esp_now_add_peer(&peer)) != ESP_OK) return err;
     if ((err = esp_now_register_recv_cb(receive_callback)) != ESP_OK) return err;
 
-    esp_fill_random(s_boot_id, sizeof(s_boot_id));
-    s_boot_id[6] = (uint8_t)((s_boot_id[6] & 0x0FU) | 0x40U);
-    s_boot_id[8] = (uint8_t)((s_boot_id[8] & 0x3FU) | 0x80U);
+    generate_boot_id(s_boot_id);
     s_firmware_node_id = firmware_node_id;
     s_radio_ready = true;
     ESP_LOGW(TAG, "ESP-NOW v3 unicast activo sin CCMP (peer encrypt=false)");
@@ -119,6 +126,187 @@ esp_err_t tecla_node_wire_v3_radio_start(uint32_t firmware_node_id)
 static uint8_t mode_to_wire(uint8_t mode)
 {
     return mode == TECLA_NODO_EN_MANTENIMIENTO ? 3U : 1U;
+}
+
+static void fill_capabilities(tecla_wire_v3_capabilities_t *capabilities)
+{
+    if (capabilities == NULL) return;
+    memset(capabilities, 0, sizeof(*capabilities));
+#if TECLA_PROFILE_HAS_DHT22
+    tecla_wire_v3_capability_t *dht =
+        &capabilities->slots[capabilities->slot_count++];
+    dht->slot_code = 0x01U;
+    dht->measurement_count = 2U;
+    dht->measurement_codes[0] = 1U; /* Temperatura */
+    dht->measurement_codes[1] = 2U; /* Humedad relativa */
+#endif
+#if TECLA_PROFILE_HAS_VEML7700
+    tecla_wire_v3_capability_t *light =
+        &capabilities->slots[capabilities->slot_count++];
+    light->slot_code = 0x02U;
+    light->measurement_count = 1U;
+    light->measurement_codes[0] = 7U; /* Iluminancia */
+#endif
+    /* SEN0193 is intentionally not announced until ADS1115, scale and
+     * calibration are active in this firmware profile. */
+}
+
+static esp_err_t send_capabilities(uint32_t wake_seq)
+{
+    tecla_wire_v3_header_t header = {
+        .firmware_node_id = s_firmware_node_id,
+        .seq = wake_seq,
+        .type = TECLA_WIRE_V3_CAPABILITIES,
+    };
+    memcpy(header.boot_id, s_boot_id, sizeof(header.boot_id));
+    tecla_wire_v3_message_t message = {0};
+    fill_capabilities(&message.capabilities);
+    uint8_t frame[TECLA_WIRE_V3_MAX_FRAME_SIZE];
+    size_t frame_len = 0U;
+    if (tecla_wire_v3_encode_typed(&header, &message, frame, sizeof(frame),
+                                   &frame_len) != TECLA_WIRE_V3_OK)
+        return ESP_ERR_INVALID_ARG;
+    return esp_now_send(s_gateway_mac, frame, frame_len);
+}
+
+static esp_err_t send_wake_heartbeat(
+    const tecla_configuracion_nodo_t *configuration, uint32_t wake_seq,
+    uint8_t frame[TECLA_WIRE_V3_MAX_FRAME_SIZE], size_t *frame_len)
+{
+    if (configuration == NULL || frame == NULL || frame_len == NULL)
+        return ESP_ERR_INVALID_ARG;
+    tecla_wire_v3_header_t header = {
+        .firmware_node_id = s_firmware_node_id,
+        .seq = wake_seq,
+        .type = TECLA_WIRE_V3_HEARTBEAT,
+    };
+    memcpy(header.boot_id, s_boot_id, sizeof(header.boot_id));
+    tecla_wire_v3_message_t message = {0};
+    message.heartbeat.command_config_revision_applied = 0U;
+    message.heartbeat.effective_mode = mode_to_wire(configuration->estado_operativo);
+    message.heartbeat.last_command_present = false;
+    /* Until manifest persistence is integrated, both hashes stay zero. */
+    return tecla_wire_v3_encode_typed(&header, &message, frame,
+        TECLA_WIRE_V3_MAX_FRAME_SIZE, frame_len) == TECLA_WIRE_V3_OK
+        ? ESP_OK : ESP_ERR_INVALID_ARG;
+}
+
+static bool receive_management_response(
+    const uint8_t *frame, size_t frame_len, uint32_t wake_seq,
+    tecla_wire_v3_management_response_t *response)
+{
+    if (frame == NULL || response == NULL) return false;
+    tecla_wire_v3_header_t header;
+    tecla_wire_v3_message_t message;
+    if (tecla_wire_v3_decode_typed(frame, frame_len, &header, &message) != TECLA_WIRE_V3_OK ||
+        header.type != TECLA_WIRE_V3_MANAGEMENT_RESPONSE ||
+        header.firmware_node_id != s_firmware_node_id || header.seq != wake_seq ||
+        memcmp(header.boot_id, s_boot_id, sizeof(s_boot_id)) != 0) return false;
+    *response = message.management_response;
+    return true;
+}
+
+static esp_err_t send_management_ack(uint32_t wake_seq,
+    const tecla_wire_v3_management_response_t *response,
+    uint8_t stage, uint8_t reason)
+{
+    tecla_wire_v3_header_t header = {
+        .firmware_node_id = s_firmware_node_id,
+        .seq = wake_seq,
+        .type = TECLA_WIRE_V3_MANAGEMENT_ACK,
+    };
+    memcpy(header.boot_id, s_boot_id, sizeof(header.boot_id));
+    tecla_wire_v3_message_t message = {0};
+    message.management_ack.action = response->action;
+    message.management_ack.stage = stage;
+    message.management_ack.reason = reason;
+    uint8_t frame[TECLA_WIRE_V3_MAX_FRAME_SIZE];
+    size_t frame_len = 0U;
+    if (tecla_wire_v3_encode_typed(&header, &message, frame, sizeof(frame),
+                                   &frame_len) != TECLA_WIRE_V3_OK)
+        return ESP_ERR_INVALID_ARG;
+    return esp_now_send(s_gateway_mac, frame, frame_len);
+}
+
+esp_err_t tecla_node_wire_v3_radio_rendezvous(
+    const tecla_configuracion_nodo_t *configuration,
+    bool *sample_requested,
+    uint32_t *wake_seq_out)
+{
+    if (!s_radio_ready || configuration == NULL || sample_requested == NULL ||
+        wake_seq_out == NULL) return ESP_ERR_INVALID_ARG;
+    *sample_requested = false;
+    if (s_management_seq >= UINT32_MAX - 2U) {
+        /* Rotate the radio session before sequence wrap; do not reuse a seq in
+         * the same boot namespace. */
+        generate_boot_id(s_boot_id);
+        s_management_seq = 0U;
+    }
+    const uint32_t wake_seq = ++s_management_seq;
+    *wake_seq_out = wake_seq;
+
+    const esp_err_t capabilities_err = send_capabilities(wake_seq);
+    if (capabilities_err != ESP_OK) {
+        ESP_LOGW(TAG, "No se pudo anunciar capacidades compiladas (%s)",
+                 esp_err_to_name(capabilities_err));
+    }
+    uint8_t heartbeat_frame[TECLA_WIRE_V3_MAX_FRAME_SIZE];
+    size_t heartbeat_len = 0U;
+    esp_err_t err = send_wake_heartbeat(configuration, wake_seq,
+                                        heartbeat_frame, &heartbeat_len);
+    if (err != ESP_OK) return err;
+
+    const int64_t deadline_us = esp_timer_get_time() +
+        (int64_t)NODE_V3_MANAGEMENT_WINDOW_MS * 1000;
+    int64_t next_retry_us = 0;
+    bool heartbeat_sent = false;
+    for (;;) {
+        const int64_t now_us = esp_timer_get_time();
+        if (now_us >= deadline_us) return ESP_ERR_TIMEOUT;
+        if (!heartbeat_sent || now_us >= next_retry_us) {
+            err = esp_now_send(s_gateway_mac, heartbeat_frame, heartbeat_len);
+            if (err != ESP_OK) {
+                ESP_LOGW(TAG, "No se pudo enviar el aviso de despertar (%s)",
+                         esp_err_to_name(err));
+            }
+            heartbeat_sent = true;
+            next_retry_us = now_us + (int64_t)NODE_V3_MANAGEMENT_RETRY_MS * 1000;
+        }
+        const int64_t wait_until_us = next_retry_us < deadline_us
+            ? next_retry_us : deadline_us;
+        const int64_t remaining_us = wait_until_us - esp_timer_get_time();
+        const uint32_t wait_ms = remaining_us > 0
+            ? (uint32_t)((remaining_us + 999) / 1000) : 1U;
+        node_v3_rx_item_t item;
+        if (xQueueReceive(s_rx_queue, &item, pdMS_TO_TICKS(wait_ms)) != pdTRUE)
+            continue;
+        if (memcmp(item.source_mac, s_gateway_mac, ESP_NOW_ETH_ALEN) != 0) continue;
+        tecla_wire_v3_management_response_t response = {0};
+        if (!receive_management_response(item.frame, item.frame_len,
+                                         wake_seq, &response)) continue;
+
+        const bool node_can_sample = configuration->estado_operativo == TECLA_NODO_OPERATIVO;
+        const bool accepted = response.action == TECLA_WIRE_V3_SAMPLE_SKIP || node_can_sample;
+        const uint8_t ack_stage = accepted
+            ? TECLA_WIRE_V3_MANAGEMENT_ACK_RECEIVED
+            : TECLA_WIRE_V3_MANAGEMENT_ACK_REJECTED;
+        const uint8_t reason = accepted ? TECLA_WIRE_V3_REASON_NONE
+            : TECLA_WIRE_V3_REASON_INVALID_NODE_MODE;
+        const esp_err_t ack_err = send_management_ack(wake_seq, &response,
+                                                       ack_stage, reason);
+        if (ack_err != ESP_OK) {
+            ESP_LOGW(TAG, "No se pudo enviar ACK de la instrucción (%s)",
+                     esp_err_to_name(ack_err));
+            return ack_err;
+        }
+        if (!accepted) return ESP_ERR_INVALID_STATE;
+        *sample_requested = response.action == TECLA_WIRE_V3_SAMPLE_REQUEST;
+        ESP_LOGI(TAG, "Rendezvous correlacionado boot/seq=%lu: %s (razón %u)",
+                 (unsigned long)wake_seq,
+                 *sample_requested ? "gateway solicita medir" : "gateway indica no medir",
+                 (unsigned)response.reason);
+        return ESP_OK;
+    }
 }
 
 static bool map_reading(uint8_t local_sensor_id, uint8_t local_measurement,
@@ -220,11 +408,12 @@ static bool wait_for_application_ack(uint32_t seq, uint8_t boot_id[16])
 
 esp_err_t tecla_node_wire_v3_radio_send_sample(
     const tecla_configuracion_nodo_t *configuration,
-    const tecla_resultado_sensores_t *sample)
+    const tecla_resultado_sensores_t *sample,
+    uint32_t wake_seq)
 {
-    if (!s_radio_ready) return ESP_ERR_INVALID_STATE;
-    if (s_telemetry_seq >= UINT32_MAX - 1U) return ESP_ERR_INVALID_STATE;
-    const uint32_t seq = ++s_telemetry_seq;
+    if (!s_radio_ready || wake_seq == 0U || wake_seq == UINT32_MAX)
+        return ESP_ERR_INVALID_STATE;
+    const uint32_t seq = wake_seq;
     uint8_t frame[TECLA_WIRE_V3_MAX_FRAME_SIZE];
     size_t frame_len = 0U;
     esp_err_t err = encode_sample(configuration, sample, frame, sizeof(frame),

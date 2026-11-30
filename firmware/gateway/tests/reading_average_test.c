@@ -1,6 +1,7 @@
 #include "../src/diagnostics/reading_average.h"
 
 #include <assert.h>
+#include <float.h>
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -52,14 +53,21 @@ static uint16_t snapshot(tecla_gateway_reading_average_cache_t *cache,
     return count;
 }
 
-static void test_three_unique_samples_and_raw_frame_preserved(void)
+static bool allow_only_veml_slot(void *context, uint32_t firmware_node_id,
+                                 uint8_t slot_code, uint8_t measurement_code)
+{
+    (void)context;
+    return firmware_node_id == 42U && slot_code == 2U && measurement_code == 7U;
+}
+
+static void test_five_unique_samples_and_raw_frame_preserved(void)
 {
     tecla_gateway_reading_average_cache_t cache;
     tecla_gateway_reading_average_init(&cache);
     const uint64_t minute = UINT64_C(60000000);
-    uint8_t frames[3][TECLA_WIRE_V3_MAX_FRAME_SIZE];
-    const float values[] = {20.0f, 22.0f, 24.0f};
-    for (uint32_t i = 0U; i < 3U; ++i) {
+    uint8_t frames[5][TECLA_WIRE_V3_MAX_FRAME_SIZE];
+    const float values[] = {20.0f, 22.0f, 24.0f, 26.0f, 28.0f};
+    for (uint32_t i = 0U; i < 5U; ++i) {
         const size_t length = make_frame(frames[i], 42U, 7U, i + 1U,
             1U, 1U, 1U, 1U, values[i], 3U);
         uint8_t before[TECLA_WIRE_V3_MAX_FRAME_SIZE];
@@ -70,13 +78,13 @@ static void test_three_unique_samples_and_raw_frame_preserved(void)
     }
 
     tecla_gateway_reading_average_t averages[4];
-    assert(snapshot(&cache, 3U * minute, averages, 4U) == 1U);
-    assert(averages[0].ready && averages[0].sample_count == 3U);
-    assert(fabsf(averages[0].average - 22.0f) < 0.001f);
+    assert(snapshot(&cache, 5U * minute, averages, 4U) == 1U);
+    assert(averages[0].ready && averages[0].sample_count == 5U);
+    assert(fabsf(averages[0].average - 24.0f) < 0.001f);
     assert(averages[0].firmware_node_id == 42U && averages[0].slot_code == 1U);
     assert(averages[0].measurement_code == 1U);
     assert(averages[0].window_start_monotonic_us == minute);
-    assert(averages[0].window_end_monotonic_us == 3U * minute);
+    assert(averages[0].window_end_monotonic_us == 5U * minute);
 }
 
 static void test_duplicate_retry_and_conflicting_sequence(void)
@@ -101,6 +109,49 @@ static void test_duplicate_retry_and_conflicting_sequence(void)
     tecla_gateway_reading_average_t averages[2];
     assert(snapshot(&cache, 300U, averages, 2U) == 1U);
     assert(averages[0].sample_count == 1U && !averages[0].ready);
+}
+
+static void test_manifest_filter_excludes_unassigned_sensor_without_mutating_frame(void)
+{
+    tecla_gateway_reading_average_cache_t cache;
+    tecla_gateway_reading_average_init(&cache);
+    uint8_t frame[TECLA_WIRE_V3_MAX_FRAME_SIZE];
+    size_t length = make_frame(frame, 42U, 19U, 1U, 1U, 1U,
+        1U, 1U, 21.5f, 3U);
+    uint8_t original[TECLA_WIRE_V3_MAX_FRAME_SIZE];
+    memcpy(original, frame, length);
+    assert(tecla_gateway_reading_average_record_frame_filtered(&cache, frame,
+        length, 100U, allow_only_veml_slot, NULL) ==
+        TECLA_AVERAGE_NO_ELIGIBLE_READINGS);
+    assert(memcmp(original, frame, length) == 0);
+
+    length = make_frame(frame, 42U, 19U, 2U, 1U, 1U,
+        2U, 7U, 130.0f, 3U);
+    memcpy(original, frame, length);
+    assert(tecla_gateway_reading_average_record_frame_filtered(&cache, frame,
+        length, 200U, allow_only_veml_slot, NULL) == TECLA_AVERAGE_OK);
+    assert(memcmp(original, frame, length) == 0);
+    tecla_gateway_reading_average_t averages[2];
+    assert(snapshot(&cache, 200U, averages, 2U) == 1U);
+    assert(averages[0].slot_code == 2U && averages[0].measurement_code == 7U &&
+           averages[0].sample_count == 1U && !averages[0].ready);
+}
+
+static void test_mean_intermediates_do_not_overflow_for_finite_float_samples(void)
+{
+    tecla_gateway_reading_average_cache_t cache;
+    tecla_gateway_reading_average_init(&cache);
+    uint8_t frame[TECLA_WIRE_V3_MAX_FRAME_SIZE];
+    for (uint32_t seq = 1U; seq <= 5U; ++seq) {
+        const size_t length = make_frame(frame, 42U, 10U, seq, 1U, 1U,
+            1U, 1U, FLT_MAX, 3U);
+        assert(tecla_gateway_reading_average_record_frame(&cache, frame,
+            length, (uint64_t)seq) == TECLA_AVERAGE_OK);
+    }
+    tecla_gateway_reading_average_t averages[1];
+    assert(snapshot(&cache, 3U, averages, 1U) == 1U);
+    assert(averages[0].ready && averages[0].sample_count == 5U);
+    assert(isfinite(averages[0].average) && averages[0].average == FLT_MAX);
 }
 
 static void test_underfilled_expiry_and_restart(void)
@@ -156,7 +207,7 @@ static void test_invalid_health_and_nonoperative_node_are_excluded(void)
     assert(snapshot(&cache, 40U, averages, 2U) == 0U);
 }
 
-static void test_series_separation_and_latest_sixteen(void)
+static void test_series_separation_and_latest_five(void)
 {
     tecla_gateway_reading_average_cache_t cache;
     tecla_gateway_reading_average_init(&cache);
@@ -181,15 +232,15 @@ static void test_series_separation_and_latest_sixteen(void)
     for (uint16_t i = 0U; i < 2U; ++i) {
         if (averages[i].manifest_revision[0] == 3U) {
             found_old_mapping = true;
-            assert(averages[i].sample_count == 16U && averages[i].ready);
-            assert(fabsf(averages[i].average - 9.5f) < 0.001f);
+            assert(averages[i].sample_count == 5U && averages[i].ready);
+            assert(fabsf(averages[i].average - 15.0f) < 0.001f);
         } else if (averages[i].manifest_revision[0] == 9U) {
             found_new_mapping = true;
             assert(averages[i].sample_count == 1U && !averages[i].ready);
         }
     }
     assert(found_old_mapping && found_new_mapping);
-    assert(cache.evicted_samples == 1U);
+    assert(cache.evicted_samples == 12U);
 }
 
 static void test_ten_nodes_and_two_hundred_forty_series_capacity(void)
@@ -198,7 +249,7 @@ static void test_ten_nodes_and_two_hundred_forty_series_capacity(void)
     tecla_gateway_reading_average_init(&cache);
     uint8_t frame[TECLA_WIRE_V3_MAX_FRAME_SIZE];
     uint32_t sequences[10] = {0};
-    for (uint8_t sample = 1U; sample <= 3U; ++sample) {
+    for (uint8_t sample = 1U; sample <= 5U; ++sample) {
         for (uint32_t node = 1U; node <= 10U; ++node) {
             for (uint8_t slot = 1U; slot <= 8U; ++slot) {
                 const uint8_t metrics[] = {1U, 2U, 7U};
@@ -215,22 +266,22 @@ static void test_ten_nodes_and_two_hundred_forty_series_capacity(void)
         }
     }
     tecla_gateway_reading_average_t averages[TECLA_GATEWAY_AVERAGE_MAX_SERIES];
-    assert(snapshot(&cache, UINT64_C(180000000), averages,
+    assert(snapshot(&cache, UINT64_C(300000000), averages,
                     TECLA_GATEWAY_AVERAGE_MAX_SERIES) == 240U);
-    assert(cache.sample_count == 720U && cache.evicted_samples == 0U);
+    assert(cache.sample_count == 1200U && cache.evicted_samples == 0U);
     for (uint16_t i = 0U; i < 240U; ++i)
-        assert(averages[i].ready && averages[i].sample_count == 3U);
+        assert(averages[i].ready && averages[i].sample_count == 5U);
 }
 
-static void test_global_sample_capacity_evicts_oldest_only(void)
+static void test_latest_five_eviction_for_all_supported_series(void)
 {
     tecla_gateway_reading_average_cache_t cache;
     tecla_gateway_reading_average_init(&cache);
     uint8_t frame[TECLA_WIRE_V3_MAX_FRAME_SIZE];
-    uint32_t sequences[3] = {0};
+    uint32_t sequences[10] = {0};
     uint64_t now_us = 0U;
     for (uint8_t sample = 0U; sample < TECLA_GATEWAY_AVERAGE_MAX_PER_SERIES; ++sample) {
-        for (uint32_t node = 1U; node <= 3U; ++node) {
+        for (uint32_t node = 1U; node <= 10U; ++node) {
             for (uint8_t slot = 1U; slot <= 8U; ++slot) {
                 const uint8_t metrics[] = {1U, 2U, 7U};
                 for (size_t metric_index = 0U; metric_index < 3U; ++metric_index) {
@@ -244,19 +295,28 @@ static void test_global_sample_capacity_evicts_oldest_only(void)
             }
         }
     }
-    assert(cache.sample_count == TECLA_GATEWAY_AVERAGE_SAMPLE_CAPACITY);
-    assert(cache.evicted_samples == 1152U - TECLA_GATEWAY_AVERAGE_SAMPLE_CAPACITY);
+    assert(cache.sample_count == 1200U);
+    assert(cache.sample_count <= TECLA_GATEWAY_AVERAGE_SAMPLE_CAPACITY);
+    assert(cache.evicted_samples == 2640U);
+    tecla_gateway_reading_average_t averages[TECLA_GATEWAY_AVERAGE_MAX_SERIES];
+    assert(snapshot(&cache, now_us, averages, TECLA_GATEWAY_AVERAGE_MAX_SERIES) == 240U);
+    for (uint16_t i = 0U; i < 240U; ++i) {
+        assert(averages[i].ready && averages[i].sample_count == 5U);
+        assert(fabsf(averages[i].average - 13.0f) < 0.001f);
+    }
 }
 
 int main(void)
 {
-    test_three_unique_samples_and_raw_frame_preserved();
+    test_five_unique_samples_and_raw_frame_preserved();
     test_duplicate_retry_and_conflicting_sequence();
+    test_manifest_filter_excludes_unassigned_sensor_without_mutating_frame();
+    test_mean_intermediates_do_not_overflow_for_finite_float_samples();
     test_underfilled_expiry_and_restart();
     test_invalid_health_and_nonoperative_node_are_excluded();
-    test_series_separation_and_latest_sixteen();
+    test_series_separation_and_latest_five();
     test_ten_nodes_and_two_hundred_forty_series_capacity();
-    test_global_sample_capacity_evicts_oldest_only();
+    test_latest_five_eviction_for_all_supported_series();
     puts("PASS gateway_reading_average_window_dedupe_expiry_invalid_restart_raw");
     return 0;
 }

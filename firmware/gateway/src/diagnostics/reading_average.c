@@ -163,7 +163,7 @@ static bool store_reading(tecla_gateway_reading_average_cache_t *cache,
     uint8_t current_count = 0U;
     size_t index = find_oldest_for_series(cache, series_index, &current_count);
     if (current_count >= TECLA_GATEWAY_AVERAGE_MAX_PER_SERIES) {
-        /* Keep only the latest 16 samples in every physical measurement series. */
+        /* Keep only the latest 5 samples in every physical measurement series. */
         cache->samples[index].valid = false;
         cache->sample_count--;
         cache->evicted_samples++;
@@ -195,6 +195,15 @@ void tecla_gateway_reading_average_init(tecla_gateway_reading_average_cache_t *c
 tecla_gateway_average_status_t tecla_gateway_reading_average_record_frame(
     tecla_gateway_reading_average_cache_t *cache, const uint8_t *frame,
     size_t frame_len, uint64_t gateway_received_monotonic_us)
+{
+    return tecla_gateway_reading_average_record_frame_filtered(cache, frame,
+        frame_len, gateway_received_monotonic_us, NULL, NULL);
+}
+
+tecla_gateway_average_status_t tecla_gateway_reading_average_record_frame_filtered(
+    tecla_gateway_reading_average_cache_t *cache, const uint8_t *frame,
+    size_t frame_len, uint64_t gateway_received_monotonic_us,
+    tecla_gateway_average_sensor_filter_fn sensor_filter, void *filter_context)
 {
     if (cache == NULL || frame == NULL || frame_len == 0U)
         return TECLA_AVERAGE_INVALID_ARGUMENT;
@@ -242,6 +251,9 @@ tecla_gateway_average_status_t tecla_gateway_reading_average_record_frame(
             reading->slot_code == 0U || reading->slot_code == UINT8_MAX ||
             !environmental_measurement(reading->measurement_code) ||
             !isfinite(reading->value)) continue;
+        if (sensor_filter != NULL && !sensor_filter(filter_context,
+                header.firmware_node_id, reading->slot_code,
+                reading->measurement_code)) continue;
         if (store_reading(cache, &header, telemetry, reading,
                           gateway_received_monotonic_us)) accepted++;
     }
@@ -285,9 +297,12 @@ tecla_gateway_average_status_t tecla_gateway_reading_average_snapshot(
             (*count_out)++;
         }
         tecla_gateway_reading_average_t *average = &out[result_index];
-        const float current_sum = average->average * (float)average->sample_count;
+        /* Do intermediate arithmetic in double: valid finite float readings can
+         * overflow a float sum even though their mathematical mean is finite. */
+        const double current_sum = (double)average->average * average->sample_count;
         average->sample_count++;
-        average->average = (current_sum + sample->value) / (float)average->sample_count;
+        average->average = (float)((current_sum + (double)sample->value) /
+                                   average->sample_count);
         if (sample->captured_monotonic_us < average->window_start_monotonic_us)
             average->window_start_monotonic_us = sample->captured_monotonic_us;
         if (sample->captured_monotonic_us > average->window_end_monotonic_us)

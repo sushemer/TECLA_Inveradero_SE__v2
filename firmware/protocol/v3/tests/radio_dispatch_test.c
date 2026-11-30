@@ -48,6 +48,162 @@ static size_t make_telemetry(uint8_t *out, uint32_t seq)
     return frame_len;
 }
 
+static size_t make_heartbeat(uint8_t *out, uint32_t seq, uint8_t mode)
+{
+    tecla_wire_v3_header_t header = {
+        .firmware_node_id = 42U,
+        .seq = seq,
+        .type = TECLA_WIRE_V3_HEARTBEAT,
+    };
+    for (uint8_t i = 0U; i < 16U; ++i) header.boot_id[i] = (uint8_t)(i + 1U);
+    header.boot_id[6] = (uint8_t)((header.boot_id[6] & 0x0fU) | 0x40U);
+    header.boot_id[8] = (uint8_t)((header.boot_id[8] & 0x3fU) | 0x80U);
+    tecla_wire_v3_message_t message = {0};
+    message.heartbeat.effective_mode = mode;
+    size_t frame_len = 0U;
+    assert(tecla_wire_v3_encode_typed(&header, &message, out,
+        TECLA_WIRE_V3_MAX_FRAME_SIZE, &frame_len) == TECLA_WIRE_V3_OK);
+    return frame_len;
+}
+
+static size_t make_management_ack(uint8_t *out, uint32_t seq, uint8_t action,
+                                  uint8_t stage, uint8_t reason)
+{
+    tecla_wire_v3_header_t header = {
+        .firmware_node_id = 42U,
+        .seq = seq,
+        .type = TECLA_WIRE_V3_MANAGEMENT_ACK,
+    };
+    for (uint8_t i = 0U; i < 16U; ++i) header.boot_id[i] = (uint8_t)(i + 1U);
+    header.boot_id[6] = (uint8_t)((header.boot_id[6] & 0x0fU) | 0x40U);
+    header.boot_id[8] = (uint8_t)((header.boot_id[8] & 0x3fU) | 0x80U);
+    tecla_wire_v3_message_t message = {0};
+    message.management_ack.action = action;
+    message.management_ack.stage = stage;
+    message.management_ack.reason = reason;
+    size_t frame_len = 0U;
+    assert(tecla_wire_v3_encode_typed(&header, &message, out,
+        TECLA_WIRE_V3_MAX_FRAME_SIZE, &frame_len) == TECLA_WIRE_V3_OK);
+    return frame_len;
+}
+
+static void test_registered_wake_requests_sample_and_correlated_ack(void)
+{
+    static const uint8_t node_mac[6] = {0x02U, 0x10U, 0x20U, 0x30U, 0x40U, 0x50U};
+    static const uint8_t other_mac[6] = {0x02U, 0x10U, 0x20U, 0x30U, 0x40U, 0x51U};
+    const tecla_wire_v3_binding_t binding = {.firmware_node_id = 42U,
+        .mac = {0x02U,0x10U,0x20U,0x30U,0x40U,0x50U}};
+    tecla_wire_v3_gateway_dispatch_t gateway;
+    mock_radio_t radio = {0};
+    uint8_t heartbeat[TECLA_WIRE_V3_MAX_FRAME_SIZE];
+    uint8_t ack[TECLA_WIRE_V3_MAX_FRAME_SIZE];
+    tecla_wire_v3_header_t response_header;
+    tecla_wire_v3_message_t response;
+    tecla_wire_v3_header_t ack_header;
+    tecla_wire_v3_management_ack_t parsed_ack;
+    uint8_t dispatched_action = 0U;
+    uint8_t dispatched_reason = 0U;
+
+    assert(tecla_wire_v3_gateway_dispatch_init(&gateway, &binding, 1U) ==
+           TECLA_WIRE_V3_DISPATCH_ACCEPTED);
+    size_t heartbeat_len = make_heartbeat(heartbeat, 1U, 1U);
+    assert(tecla_wire_v3_gateway_dispatch_management(&gateway, other_mac,
+        heartbeat, heartbeat_len, TECLA_WIRE_V3_REASON_NONE,
+        &dispatched_action, &dispatched_reason, mock_send, &radio) ==
+        TECLA_WIRE_V3_DISPATCH_UNAUTHORIZED);
+    assert(tecla_wire_v3_gateway_dispatch_management(&gateway, node_mac,
+        heartbeat, heartbeat_len, TECLA_WIRE_V3_REASON_NONE,
+        &dispatched_action, &dispatched_reason, mock_send, &radio) ==
+        TECLA_WIRE_V3_DISPATCH_ACCEPTED);
+    assert(dispatched_action == TECLA_WIRE_V3_SAMPLE_REQUEST &&
+           dispatched_reason == TECLA_WIRE_V3_REASON_NONE);
+    assert(radio.sends == 1U && memcmp(radio.destination, node_mac, 6U) == 0);
+    assert(tecla_wire_v3_decode_typed(radio.frame, radio.frame_len,
+        &response_header, &response) == TECLA_WIRE_V3_OK);
+    assert(response_header.type == TECLA_WIRE_V3_MANAGEMENT_RESPONSE &&
+           response_header.firmware_node_id == 42U && response_header.seq == 1U &&
+           response.management_response.action == TECLA_WIRE_V3_SAMPLE_REQUEST &&
+           response.management_response.reason == TECLA_WIRE_V3_REASON_NONE);
+
+    uint8_t response_copy[TECLA_WIRE_V3_MAX_FRAME_SIZE];
+    const size_t response_len = radio.frame_len;
+    memcpy(response_copy, radio.frame, response_len);
+    assert(tecla_wire_v3_gateway_dispatch_management(&gateway, node_mac,
+        heartbeat, heartbeat_len, TECLA_WIRE_V3_REASON_SAMPLE_NOT_DUE,
+        &dispatched_action, &dispatched_reason, mock_send, &radio) ==
+        TECLA_WIRE_V3_DISPATCH_DUPLICATE);
+    assert(dispatched_action == TECLA_WIRE_V3_SAMPLE_REQUEST &&
+           dispatched_reason == TECLA_WIRE_V3_REASON_NONE);
+    assert(radio.frame_len == response_len &&
+           memcmp(response_copy, radio.frame, response_len) == 0);
+
+    const size_t ack_len = make_management_ack(ack, 1U,
+        TECLA_WIRE_V3_SAMPLE_REQUEST, TECLA_WIRE_V3_MANAGEMENT_ACK_RECEIVED,
+        TECLA_WIRE_V3_REASON_NONE);
+    assert(tecla_wire_v3_gateway_accept_management_ack(&gateway, node_mac,
+        ack, ack_len, &ack_header, &parsed_ack) == TECLA_WIRE_V3_DISPATCH_ACCEPTED);
+    assert(ack_header.seq == 1U && parsed_ack.action == TECLA_WIRE_V3_SAMPLE_REQUEST);
+    assert(tecla_wire_v3_gateway_accept_management_ack(&gateway, node_mac,
+        ack, ack_len, &ack_header, &parsed_ack) == TECLA_WIRE_V3_DISPATCH_ACCEPTED);
+
+    size_t heartbeat_2_len = make_heartbeat(heartbeat, 2U, 1U);
+    uint8_t heartbeat_2[TECLA_WIRE_V3_MAX_FRAME_SIZE];
+    memcpy(heartbeat_2, heartbeat, heartbeat_2_len);
+    assert(tecla_wire_v3_gateway_dispatch_management(&gateway, node_mac,
+        heartbeat, heartbeat_2_len, TECLA_WIRE_V3_REASON_SAMPLE_NOT_DUE,
+        &dispatched_action, &dispatched_reason, mock_send, &radio) ==
+        TECLA_WIRE_V3_DISPATCH_ACCEPTED);
+    assert(tecla_wire_v3_decode_typed(radio.frame, radio.frame_len,
+        &response_header, &response) == TECLA_WIRE_V3_OK);
+    assert(response.management_response.action == TECLA_WIRE_V3_SAMPLE_SKIP &&
+           response.management_response.reason == TECLA_WIRE_V3_REASON_SAMPLE_NOT_DUE);
+    const size_t stale_ack_len = make_management_ack(ack, 1U,
+        TECLA_WIRE_V3_SAMPLE_REQUEST, TECLA_WIRE_V3_MANAGEMENT_ACK_RECEIVED,
+        TECLA_WIRE_V3_REASON_NONE);
+    assert(tecla_wire_v3_gateway_accept_management_ack(&gateway, node_mac,
+        ack, stale_ack_len, &ack_header, &parsed_ack) ==
+        TECLA_WIRE_V3_DISPATCH_ACK_MISMATCH);
+
+    size_t maintenance_len = make_heartbeat(heartbeat, 3U, 3U);
+    assert(tecla_wire_v3_gateway_dispatch_management(&gateway, node_mac,
+        heartbeat, maintenance_len, TECLA_WIRE_V3_REASON_NONE,
+        &dispatched_action, &dispatched_reason, mock_send, &radio) ==
+        TECLA_WIRE_V3_DISPATCH_ACCEPTED);
+    assert(tecla_wire_v3_decode_typed(radio.frame, radio.frame_len,
+        &response_header, &response) == TECLA_WIRE_V3_OK);
+    assert(response.management_response.action == TECLA_WIRE_V3_SAMPLE_SKIP &&
+           response.management_response.reason == TECLA_WIRE_V3_REASON_NODE_MAINTENANCE);
+
+    size_t inactive_len = make_heartbeat(heartbeat, 4U, 2U);
+    assert(tecla_wire_v3_gateway_dispatch_management(&gateway, node_mac,
+        heartbeat, inactive_len, TECLA_WIRE_V3_REASON_NONE,
+        &dispatched_action, &dispatched_reason, mock_send, &radio) ==
+        TECLA_WIRE_V3_DISPATCH_ACCEPTED);
+    assert(tecla_wire_v3_decode_typed(radio.frame, radio.frame_len,
+        &response_header, &response) == TECLA_WIRE_V3_OK);
+    assert(response.management_response.action == TECLA_WIRE_V3_SAMPLE_SKIP &&
+           response.management_response.reason == TECLA_WIRE_V3_REASON_NODE_INACTIVE);
+
+    size_t server_maintenance_len = make_heartbeat(heartbeat, 5U, 1U);
+    assert(tecla_wire_v3_gateway_dispatch_management(&gateway, node_mac,
+        heartbeat, server_maintenance_len, TECLA_WIRE_V3_REASON_NODE_MAINTENANCE,
+        &dispatched_action, &dispatched_reason, mock_send, &radio) ==
+        TECLA_WIRE_V3_DISPATCH_ACCEPTED);
+    assert(tecla_wire_v3_decode_typed(radio.frame, radio.frame_len,
+        &response_header, &response) == TECLA_WIRE_V3_OK);
+    assert(response.management_response.action == TECLA_WIRE_V3_SAMPLE_SKIP &&
+           response.management_response.reason == TECLA_WIRE_V3_REASON_NODE_MAINTENANCE);
+    assert(tecla_wire_v3_gateway_dispatch_management(&gateway, node_mac,
+        heartbeat, server_maintenance_len, UINT8_MAX, &dispatched_action,
+        &dispatched_reason, mock_send, &radio) ==
+        TECLA_WIRE_V3_DISPATCH_INVALID_ARGUMENT);
+
+    assert(tecla_wire_v3_gateway_dispatch_management(&gateway, node_mac,
+        heartbeat_2, heartbeat_2_len, TECLA_WIRE_V3_REASON_NONE,
+        &dispatched_action, &dispatched_reason, mock_send, &radio) ==
+        TECLA_WIRE_V3_DISPATCH_STALE_SEQUENCE);
+}
+
 static void ack_matches(const mock_radio_t *radio, uint32_t seq, uint8_t scope,
                         uint8_t reason)
 {
@@ -120,9 +276,46 @@ static void test_timeout_retry_reuses_identical_frame(void)
     assert(action.estado == TECLA_CICLO_SLEEP_DECISION);
 }
 
+static void test_manifest_binding_update_keeps_buffer_and_replaces_allowlist(void)
+{
+    const uint8_t old_mac[6] = {0x02U,0x10U,0x20U,0x30U,0x40U,0x50U};
+    const uint8_t new_mac[6] = {0x02U,0x10U,0x20U,0x30U,0x40U,0x51U};
+    const tecla_wire_v3_binding_t old_binding = {.firmware_node_id = 42U,
+        .mac = {0x02U,0x10U,0x20U,0x30U,0x40U,0x50U}};
+    const tecla_wire_v3_binding_t new_binding = {.firmware_node_id = 42U,
+        .mac = {0x02U,0x10U,0x20U,0x30U,0x40U,0x51U}};
+    tecla_wire_v3_gateway_dispatch_t gateway;
+    mock_radio_t radio = {0};
+    uint8_t frame[TECLA_WIRE_V3_MAX_FRAME_SIZE];
+    const size_t frame_len = make_telemetry(frame, 1U);
+    assert(tecla_wire_v3_gateway_dispatch_init(&gateway, &old_binding, 1U) ==
+           TECLA_WIRE_V3_DISPATCH_ACCEPTED);
+    assert(tecla_wire_v3_gateway_dispatch_frame(&gateway, old_mac, frame, frame_len,
+        mock_send, &radio) == TECLA_WIRE_V3_DISPATCH_ACCEPTED);
+    gateway.overflow_count = 7U;
+
+    assert(tecla_wire_v3_gateway_dispatch_set_bindings(&gateway, &new_binding, 1U) ==
+           TECLA_WIRE_V3_DISPATCH_ACCEPTED);
+    assert(gateway.queue_count == 1U && gateway.overflow_count == 7U);
+    const tecla_wire_v3_binding_t multicast_binding = {.firmware_node_id = 99U,
+        .mac = {0x01U,0x10U,0x20U,0x30U,0x40U,0x50U}};
+    assert(tecla_wire_v3_gateway_dispatch_set_bindings(&gateway, &multicast_binding, 1U) ==
+           TECLA_WIRE_V3_DISPATCH_CONFIG_ERROR);
+    assert(gateway.binding_count == 1U && gateway.bindings[0].firmware_node_id == 42U &&
+           memcmp(gateway.bindings[0].mac, new_mac, sizeof(new_mac)) == 0);
+    assert(tecla_wire_v3_gateway_dispatch_frame(&gateway, old_mac, frame, frame_len,
+        mock_send, &radio) == TECLA_WIRE_V3_DISPATCH_UNAUTHORIZED);
+    assert(gateway.queue_count == 1U);
+    assert(tecla_wire_v3_gateway_dispatch_frame(&gateway, new_mac, frame, frame_len,
+        mock_send, &radio) == TECLA_WIRE_V3_DISPATCH_DUPLICATE);
+    assert(gateway.queue_count == 1U);
+}
+
 int main(void)
 {
+    test_registered_wake_requests_sample_and_correlated_ack();
     test_timeout_retry_reuses_identical_frame();
+    test_manifest_binding_update_keeps_buffer_and_replaces_allowlist();
     static const uint8_t node_mac[6] = {0x02U, 0x10U, 0x20U, 0x30U, 0x40U, 0x50U};
     static const uint8_t other_mac[6] = {0x02U, 0x10U, 0x20U, 0x30U, 0x40U, 0x51U};
     const tecla_wire_v3_binding_t binding = {.firmware_node_id = 42U,
@@ -187,10 +380,11 @@ int main(void)
         assert(tecla_wire_v3_gateway_dispatch_frame(&gateway, node_mac, frame, next_len,
             mock_send, &radio) == TECLA_WIRE_V3_DISPATCH_ACCEPTED);
     }
-    const size_t full_len = make_telemetry(frame, 9U);
+    const uint32_t next_seq_after_full = TECLA_WIRE_V3_VOLATILE_QUEUE_CAPACITY + 1U;
+    const size_t full_len = make_telemetry(frame, next_seq_after_full);
     assert(tecla_wire_v3_gateway_dispatch_frame(&gateway, node_mac, frame, full_len,
         mock_send, &radio) == TECLA_WIRE_V3_DISPATCH_CACHE_FULL);
-    ack_matches(&radio, 9U, 3U, 11U);
+    ack_matches(&radio, next_seq_after_full, 3U, 11U);
     assert(gateway.queue_count == TECLA_WIRE_V3_VOLATILE_QUEUE_CAPACITY &&
            gateway.overflow_count == 1U);
 
@@ -208,10 +402,10 @@ int main(void)
         head_view.header.seq) == TECLA_WIRE_V3_DISPATCH_ACCEPTED);
     assert(gateway.queue_count == TECLA_WIRE_V3_VOLATILE_QUEUE_CAPACITY - 1U);
 
-    const size_t retry_len = make_telemetry(frame, 9U);
+    const size_t retry_len = make_telemetry(frame, next_seq_after_full);
     assert(tecla_wire_v3_gateway_dispatch_frame(&gateway, node_mac, frame, retry_len,
         mock_send, &radio) == TECLA_WIRE_V3_DISPATCH_ACCEPTED);
-    ack_matches(&radio, 9U, 1U, 0U);
+    ack_matches(&radio, next_seq_after_full, 1U, 0U);
     tecla_wire_v3_buffered_telemetry_t snapshot[TECLA_WIRE_V3_VOLATILE_QUEUE_CAPACITY] = {0};
     uint8_t snapshot_count = 0U;
     assert(tecla_wire_v3_gateway_queue_snapshot(&gateway, snapshot,

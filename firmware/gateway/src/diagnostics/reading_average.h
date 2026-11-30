@@ -7,12 +7,12 @@
 
 #include "tecla_wire_v3.h"
 
-#define TECLA_GATEWAY_AVERAGE_WINDOW_US UINT64_C(10800000000)
-#define TECLA_GATEWAY_AVERAGE_MIN_SAMPLES 3U
-#define TECLA_GATEWAY_AVERAGE_MAX_PER_SERIES 16U
-#define TECLA_GATEWAY_AVERAGE_SAMPLE_CAPACITY 1024U
-#define TECLA_GATEWAY_AVERAGE_FRAME_DEDUPE_CAPACITY 512U
+#define TECLA_GATEWAY_AVERAGE_WINDOW_US UINT64_C(18000000000)
+#define TECLA_GATEWAY_AVERAGE_MIN_SAMPLES 5U
 #define TECLA_GATEWAY_AVERAGE_MAX_SERIES 256U
+#define TECLA_GATEWAY_AVERAGE_MAX_PER_SERIES 5U
+#define TECLA_GATEWAY_AVERAGE_SAMPLE_CAPACITY (TECLA_GATEWAY_AVERAGE_MAX_SERIES * TECLA_GATEWAY_AVERAGE_MAX_PER_SERIES)
+#define TECLA_GATEWAY_AVERAGE_FRAME_DEDUPE_CAPACITY 512U
 
 typedef struct {
     uint32_t firmware_node_id;
@@ -75,6 +75,9 @@ typedef struct {
     uint16_t next_frame_slot;
 } tecla_gateway_reading_average_cache_t;
 
+typedef bool (*tecla_gateway_average_sensor_filter_fn)(void *context,
+    uint32_t firmware_node_id, uint8_t slot_code, uint8_t measurement_code);
+
 /* RAM only. A gateway restart clears all rolling samples and dedupe history. */
 void tecla_gateway_reading_average_init(tecla_gateway_reading_average_cache_t *cache);
 
@@ -87,9 +90,19 @@ tecla_gateway_average_status_t tecla_gateway_reading_average_record_frame(
     size_t frame_len,
     uint64_t gateway_received_monotonic_us);
 
+/* Optional manifest/capability filter. Dedupe is still computed from the
+ * original unmodified frame before filtering individual measurements. */
+tecla_gateway_average_status_t tecla_gateway_reading_average_record_frame_filtered(
+    tecla_gateway_reading_average_cache_t *cache,
+    const uint8_t *frame,
+    size_t frame_len,
+    uint64_t gateway_received_monotonic_us,
+    tecla_gateway_average_sensor_filter_fn sensor_filter,
+    void *filter_context);
+
 /* Expire samples and compute one arithmetic mean per node/slot/measurement and
  * exact manifest+assignment hash pair. Underfilled windows remain visible with
- * ready=false and their sample_count; no average is claimed until n >= 3. */
+ * ready=false and their sample_count; no average is claimed until n >= 5. */
 tecla_gateway_average_status_t tecla_gateway_reading_average_snapshot(
     tecla_gateway_reading_average_cache_t *cache,
     uint64_t now_monotonic_us,

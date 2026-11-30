@@ -8,8 +8,11 @@
 #include "tecla_wire_v3.h"
 
 #define TECLA_WIRE_V3_MAC_BYTES 6U
-#define TECLA_WIRE_V3_MAX_BINDINGS 8U
-#define TECLA_WIRE_V3_VOLATILE_QUEUE_CAPACITY 8U
+#define TECLA_WIRE_V3_MAX_BINDINGS 10U
+/* 64 complete frames leave headroom for the first five readings from ten
+ * nodes while central ingestion is absent. This remains bounded, volatile
+ * RAM and is not a durable/offline delivery queue. */
+#define TECLA_WIRE_V3_VOLATILE_QUEUE_CAPACITY 64U
 
 typedef struct {
     uint32_t firmware_node_id;
@@ -21,6 +24,20 @@ typedef struct {
     size_t frame_len;
     uint8_t frame[TECLA_WIRE_V3_MAX_FRAME_SIZE];
 } tecla_wire_v3_buffered_telemetry_t;
+
+typedef struct {
+    bool valid;
+    uint8_t boot_id[16];
+    uint32_t wake_seq;
+    uint8_t action;
+    uint8_t reason;
+    uint16_t request_frame_len;
+    uint8_t request_frame[TECLA_WIRE_V3_MAX_FRAME_SIZE];
+    uint16_t response_frame_len;
+    uint8_t response_frame[TECLA_WIRE_V3_MAX_FRAME_SIZE];
+    uint8_t ack_stage;
+    uint8_t ack_reason;
+} tecla_wire_v3_management_session_t;
 
 typedef enum {
     TECLA_WIRE_V3_DISPATCH_ACCEPTED = 0,
@@ -34,7 +51,12 @@ typedef enum {
     TECLA_WIRE_V3_DISPATCH_INVALID_ARGUMENT,
     TECLA_WIRE_V3_DISPATCH_CONFIG_ERROR,
     TECLA_WIRE_V3_DISPATCH_QUEUE_EMPTY,
-    TECLA_WIRE_V3_DISPATCH_HEAD_MISMATCH
+    TECLA_WIRE_V3_DISPATCH_HEAD_MISMATCH,
+    TECLA_WIRE_V3_DISPATCH_NOT_HEARTBEAT,
+    TECLA_WIRE_V3_DISPATCH_NOT_MANAGEMENT_ACK,
+    TECLA_WIRE_V3_DISPATCH_STALE_SEQUENCE,
+    TECLA_WIRE_V3_DISPATCH_ACK_MISMATCH,
+    TECLA_WIRE_V3_DISPATCH_NOT_CAPABILITIES
 } tecla_wire_v3_dispatch_status_t;
 
 typedef bool (*tecla_wire_v3_ack_send_fn)(void *context,
@@ -47,6 +69,7 @@ typedef struct {
     uint8_t binding_count;
     tecla_wire_v3_buffered_telemetry_t queue[TECLA_WIRE_V3_VOLATILE_QUEUE_CAPACITY];
     uint8_t queue_count;
+    tecla_wire_v3_management_session_t management[TECLA_WIRE_V3_MAX_BINDINGS];
     uint32_t dropped_untrusted;
     uint32_t malformed_count;
     uint32_t overflow_count;
@@ -56,6 +79,14 @@ typedef struct {
 /* Binding is an explicit routing allowlist only; a MAC is not authentication.
  * No binding is inferred from profile, RSSI, SQL ID, or broadcast. */
 tecla_wire_v3_dispatch_status_t tecla_wire_v3_gateway_dispatch_init(
+    tecla_wire_v3_gateway_dispatch_t *gateway,
+    const tecla_wire_v3_binding_t *bindings,
+    uint8_t binding_count);
+
+/* Replace the radio allowlist after validating a fresh server manifest.
+ * The buffered telemetry queue and counters are preserved. Caller must
+ * serialize this operation against dispatch_frame(). */
+tecla_wire_v3_dispatch_status_t tecla_wire_v3_gateway_dispatch_set_bindings(
     tecla_wire_v3_gateway_dispatch_t *gateway,
     const tecla_wire_v3_binding_t *bindings,
     uint8_t binding_count);
@@ -71,6 +102,40 @@ tecla_wire_v3_dispatch_status_t tecla_wire_v3_gateway_dispatch_frame(
     size_t frame_len,
     tecla_wire_v3_ack_send_fn send_ack,
     void *send_context);
+
+/* Validate the node's self-reported compiled capabilities against the active
+ * ID+MAC binding. This is an inventory report, not proof of physical wiring. */
+tecla_wire_v3_dispatch_status_t tecla_wire_v3_gateway_observe_capabilities(
+    const tecla_wire_v3_gateway_dispatch_t *gateway,
+    const uint8_t source_mac[TECLA_WIRE_V3_MAC_BYTES],
+    const uint8_t *frame, size_t frame_len,
+    tecla_wire_v3_header_t *header_out,
+    tecla_wire_v3_capabilities_t *capabilities_out);
+
+/* A HEARTBEAT is the node saying it is awake and listening. This responds
+ * unicast to that registered MAC and replays the exact response for an exact
+ * duplicate heartbeat. `decision_reason` is the gateway's local sampling
+ * decision: NONE requests a sample; any allowed skip reason tells the node
+ * why no sample is requested. Node-reported mode has priority for maintenance
+ * and inactive states. */
+tecla_wire_v3_dispatch_status_t tecla_wire_v3_gateway_dispatch_management(
+    tecla_wire_v3_gateway_dispatch_t *gateway,
+    const uint8_t source_mac[TECLA_WIRE_V3_MAC_BYTES],
+    const uint8_t *heartbeat_frame, size_t heartbeat_len,
+    uint8_t decision_reason,
+    uint8_t *response_action_out,
+    uint8_t *response_reason_out,
+    tecla_wire_v3_ack_send_fn send_response,
+    void *send_context);
+
+/* Accept only a node application ACK correlated to the latest response for
+ * the same registered ID, MAC, boot_id, wake seq, and action. */
+tecla_wire_v3_dispatch_status_t tecla_wire_v3_gateway_accept_management_ack(
+    tecla_wire_v3_gateway_dispatch_t *gateway,
+    const uint8_t source_mac[TECLA_WIRE_V3_MAC_BYTES],
+    const uint8_t *ack_frame, size_t ack_len,
+    tecla_wire_v3_header_t *header_out,
+    tecla_wire_v3_management_ack_t *ack_out);
 
 /* Read-only queue snapshot for a future local UI/consumer. */
 tecla_wire_v3_dispatch_status_t tecla_wire_v3_gateway_queue_snapshot(

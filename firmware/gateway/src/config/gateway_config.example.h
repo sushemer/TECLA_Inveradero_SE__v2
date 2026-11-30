@@ -5,12 +5,16 @@
 #endif
 
 /* Copiar como gateway_config.local.h. No guardar credenciales reales en Git. */
-#define TECLA_GATEWAY_WIFI_SSID "CAMBIAR_SSID"
-#define TECLA_GATEWAY_WIFI_PASSWORD "CAMBIAR_PASSWORD"
+#define TECLA_GATEWAY_WIFI_SSID ""
+#define TECLA_GATEWAY_WIFI_PASSWORD ""
 #define TECLA_GATEWAY_LOCAL_AP_SSID "TECLA-Gateway"
-/* Reemplazar por una clave WPA2 propia antes de operar el AP local. */
 #define TECLA_GATEWAY_LOCAL_AP_PASSWORD "CAMBIAR_CLAVE_AP_123"
 #define TECLA_GATEWAY_ESPNOW_CHANNEL 1U
+/* Credenciales temporales de provisioning. Copiar gateway_config.example.h a
+ * gateway_config.local.h, configurar valores reales fuera de Git y no publicar
+ * esa clave. 0/"" deshabilitan la sincronización con API. */
+#define TECLA_GATEWAY_SQL_ID 0U
+#define TECLA_GATEWAY_API_KEY ""
 #define TECLA_GATEWAY_NODE2_MAC {0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U}
 #define TECLA_GATEWAY_NODE4_MAC {0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U}
 /* Optional v3 transport routing allowlist; set locally and explicitly.
