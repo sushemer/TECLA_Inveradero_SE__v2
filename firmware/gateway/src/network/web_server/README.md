@@ -1,26 +1,29 @@
 # Interfaz local del gateway
 
-La página `/` es un panel de diagnóstico local servido por el SoftAP WPA2. No es la web central y no requiere Internet para abrirse.
+La página `/` es un panel de diagnóstico servido por el SoftAP del gateway. Es distinta de la web central y se puede abrir sin Internet mientras el teléfono o computadora estén conectados al punto de acceso.
 
-## Datos disponibles
+## Rutas
 
 | Ruta | Contenido |
 |---|---|
-| `/` | Nodos vinculados, MAC cuando está disponible, edad del último reporte, modo/salud/batería/intervalo reportados, mediciones del último paquete, RSSI, promedio local y ajustes de red. |
-| `/api/nodes` | Fuente de la lista (manifiesto vigente, último manifiesto válido o respaldo compilado), ID técnico, MAC, inventario de sensores del manifiesto si se consultó, capacidades declaradas por el nodo, último reporte, etapa de instrucción y RSSI. Reportes/capacidades/RSSI son volátiles y se borran al reiniciar. |
-| `/api/averages` | Media aritmética de las cinco muestras ambientales válidas más recientes por nodo/ranura/medición, dentro de cinco horas. Menos de cinco muestra el conteo y no publica una media. |
-| `/api/config/network` | Lectura/actualización de Wi-Fi y URL base de la API; las claves no se devuelven en la lectura. |
+| `/` | Registro disponible, último reporte, capacidades, manifiesto de sensores, instrucción/ACK, RSSI, promedio RAM, lecturas locales de sensores en mantenimiento y ajustes de red. |
+| `/api/nodes` | Fuente del registro (manifiesto actual, último manifiesto válido, respaldo compilado o snapshot inválido), IDs/MAC, sensores asignados, capacidades declaradas, último reporte, gestión y RSSI. Reportes, capacidades y RSSI son volátiles. |
+| `/api/averages` | Promedio aritmético de las cinco lecturas válidas más recientes por nodo/ranura/medición, dentro de cinco horas; con menos de cinco solo muestra el conteo. |
+| `/api/local-readings` | Hasta 16 lecturas individuales de sensores en mantenimiento, edad y contadores. Viven en RAM local cinco horas; no se envían al API central. |
+| `/api/config/network` | Consultar o actualizar Wi-Fi y URL base de API. Las claves no se devuelven en GET. |
 
-Los datos del último reporte proceden de una trama procesada por la ruta local. RSSI es la potencia del paquete que recibió el gateway; no significa que el nodo siga conectado. La página no declara que el nodo esté “sin conexión” solo por la edad del último paquete.
+La edad del RSSI y del último paquete no confirma si el nodo sigue conectado. La página muestra “sin reporte” cuando no recibió una trama en este arranque. Las capacidades que anuncia el firmware tampoco confirman que un sensor esté físicamente conectado.
 
-## Registro de nodos y dirección del intercambio
+## Manifiesto, registro y solicitudes de lectura
 
-Con v3 activado, el gateway consulta `GET /api/gateway/v1/manifest` al iniciar la tarea y cada 60 s mientras está conectado. La vinculación ID técnico + MAC se guarda como último registro válido en NVS y se usa como lista permitida de radio. La página identifica si usa manifiesto de API, copia local válida o configuración compilada de respaldo. Cuando el servidor no está disponible después de reiniciar, la copia NVS disponible contiene ID/MAC, no el inventario detallado de sensores ni estados. Después de obtener un manifiesto, la página muestra los sensores asignados y diferencia esa asignación de las capacidades que el nodo anuncia por radio; ninguna de las dos prueba el cableado físico.
+Con `CONFIG_TECLA_GATEWAY_WIRE_V3_RADIO=y`, el gateway consulta `GET /api/gateway/v1/manifest` al iniciar su consumidor y cada 60 segundos cuando la conexión central está disponible. Valida el snapshot, lo guarda completo en NVS antes de usarlo y utiliza la lista explícita de ID técnico + MAC y el mapping de sensores. La copia local incluye hashes, estados, intervalos, sensor SQL, ranura y tipos SQL. Tras reiniciar, si existe una copia válida, puede identificar los nodos/sensores aunque la API esté fuera de línea; la copia puede quedar desactualizada. Una copia inválida hace que el gateway falle cerrado. No vincula nodos por RSSI ni por una MAC observada.
 
-Hay dos consultas distintas. La consulta de configuración es gateway → API para obtener el manifiesto. La solicitud de lectura por radio solo se envía cuando un nodo vinculado anuncia que está despierto y escuchando: el gateway responde `SAMPLE_REQUEST` o `SAMPLE_SKIP`; el nodo confirma esa instrucción con boot/seq y solo mide después de una solicitud válida. El gateway no puede despertar por radio a un nodo que está dormido. HEARTBEAT duplicado recibe la misma respuesta; secuencia vieja, ID o MAC no vinculados se rechazan. La página separa instrucción enviada, confirmación del nodo y lectura recibida. La asignación de sensor SQL se muestra como inventario API; el slot medido se compara con sensores activos conocidos para permitir el promedio local, pero no se traduce aún a `sensor_id` ni se envía v3 a la API central.
+El gateway también consulta órdenes por status/lease/dispatch y las procesa por una FIFO NVS. La cola solo transmite cuando el servidor autoriza un intento reciente. La solicitud de lectura por radio se responde cuando un nodo vinculado despierta y anuncia que escucha: `SAMPLE_REQUEST` o `SAMPLE_SKIP`. El nodo confirma la instrucción y mide solo después de una solicitud válida. El gateway no despierta a un nodo dormido. La página separa instrucción, respuesta del nodo y lectura recibida. El callback de envío ESP-NOW es de capa MAC; el ACK de aplicación confirma la etapa real.
 
-## Red local y límites
+## Promedios, lecturas locales y límites
 
-El servidor local se inicia antes de esperar la conexión STA. La configuración central se expresa como URL base común de API, mientras credenciales de acceso son propias de cada gateway. AP y ESP-NOW deben operar en el canal previsto; si el router fuerza un canal incompatible, el gateway pausa la conexión central para mantener la radio local.
+El promedio ambiental agrupa por nodo, ranura, medición y hashes del manifiesto. Solo usa sensores administrativos operativos y lecturas con salud `FUNCIONANDO`; requiere cinco muestras válidas distintas en cinco horas. RSSI y valores de mantenimiento quedan fuera. No reemplaza ni borra las muestras originales y se pierde al reiniciar.
 
-El promedio conserva hasta cinco muestras recientes por serie, dentro de una ventana de cinco horas; menos de cinco muestra conteo pero no promedio. Las muestras se filtran por modo/estado de sensor y valores válidos. La FIFO raw v3 tiene capacidad de 64 frames RAM. Si se llena, el gateway NACKea la trama y la página indica que llegó pero no quedó en cola para envío central; aun así, una copia derivada puede actualizar el diagnóstico/promedio local. Aún no hay consumidor HTTP v3 que drene esa FIFO, persistencia central para v3, build ESP-IDF ni prueba en ESP32 confirmada. El comportamiento radio/página sigue detrás de Kconfig y requiere validación de hardware antes de considerarlo operativo.
+El caché local de mantenimiento solo acepta una lectura cuando el nodo está operativo y el manifiesto exacto marca el sensor `EN MANTENIMIENTO`. Conserva hasta 16 valores individuales por cinco horas, muestra salud y desbordamientos, y no usa NVS ni el API central. El ACK de radio confirma la copia temporal del frame en la FIFO raw de 64 tramas, no la persistencia después de reiniciar. El caché, los reportes locales, RSSI y promedio se borran al reiniciar.
+
+El servidor local inicia antes de esperar STA. AP y ESP-NOW deben operar en el mismo canal; si el router fuerza uno incompatible, el gateway pausa central para conservar la radio local. V3 está desactivado por defecto. La ruta HTTP/radio está integrada en código detrás de Kconfig, pero aún no hay build ESP-IDF, prueba en ESP32 ni verificación extremo a extremo en este checkout.

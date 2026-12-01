@@ -4,6 +4,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "telemetry_bridge.h"
+
 #define TECLA_GATEWAY_TELEMETRY_CACHE_CAPACITY 16U
 #define TECLA_GATEWAY_CACHE_ID_BYTES 16U
 #define TECLA_GATEWAY_CACHE_REVISION_BYTES 32U
@@ -23,6 +25,7 @@ typedef enum {
 
 typedef struct {
     uint32_t firmware_node_id;
+    uint32_t sensor_id;
     uint8_t boot_id[TECLA_GATEWAY_CACHE_ID_BYTES];
     uint32_t seq;
     uint64_t captured_monotonic_us;
@@ -34,7 +37,7 @@ typedef struct {
     float value;
     uint8_t manifest_revision[TECLA_GATEWAY_CACHE_REVISION_BYTES];
     uint8_t assignment_revision[TECLA_GATEWAY_CACHE_REVISION_BYTES];
-} tecla_gateway_local_reading_t;
+} tecla_gateway_cached_maintenance_reading_t;
 
 typedef enum {
     TECLA_CACHE_OK = 0,
@@ -43,14 +46,20 @@ typedef enum {
     TECLA_CACHE_INVALID_READING,
     TECLA_CACHE_EXPIRED,
     TECLA_CACHE_FULL,
-    TECLA_CACHE_BUFFER_TOO_SMALL
+    TECLA_CACHE_BUFFER_TOO_SMALL,
+    TECLA_CACHE_DUPLICATE,
+    TECLA_CACHE_CONFLICT,
+    TECLA_CACHE_STALE_MANIFEST,
+    TECLA_CACHE_UNMAPPED
 } tecla_gateway_cache_status_t;
 
 typedef struct {
-    tecla_gateway_local_reading_t entries[TECLA_GATEWAY_TELEMETRY_CACHE_CAPACITY];
+    tecla_gateway_cached_maintenance_reading_t entries[TECLA_GATEWAY_TELEMETRY_CACHE_CAPACITY];
     uint64_t retention_us;
     uint32_t filtered_count;
     uint32_t overflow_count;
+    uint32_t duplicate_count;
+    uint32_t conflicting_count;
     uint8_t count;
 } tecla_gateway_telemetry_cache_t;
 
@@ -60,12 +69,21 @@ tecla_gateway_cache_status_t tecla_gateway_telemetry_cache_init(
     tecla_gateway_telemetry_cache_t *cache, uint64_t retention_us);
 tecla_gateway_cache_status_t tecla_gateway_telemetry_cache_store_local_only(
     tecla_gateway_telemetry_cache_t *cache,
-    const tecla_gateway_local_reading_t *reading,
+    const tecla_gateway_cached_maintenance_reading_t *reading,
+    uint64_t now_monotonic_us);
+/* Routes only samples whose exact manifest snapshot marks the installed
+ * sensor EN_MANTENIMIENTO. It does not create or change central API batches. */
+tecla_gateway_cache_status_t tecla_gateway_telemetry_cache_store_frame(
+    tecla_gateway_telemetry_cache_t *cache,
+    const tecla_gateway_telemetry_manifest_t *manifest,
+    const tecla_wire_v3_header_t *header,
+    const tecla_wire_v3_telemetry_t *telemetry,
+    uint64_t captured_monotonic_us,
     uint64_t now_monotonic_us);
 tecla_gateway_cache_status_t tecla_gateway_telemetry_cache_snapshot(
     tecla_gateway_telemetry_cache_t *cache,
     uint64_t now_monotonic_us,
-    tecla_gateway_local_reading_t *out,
+    tecla_gateway_cached_maintenance_reading_t *out,
     uint8_t out_capacity,
     uint8_t *count_out);
 

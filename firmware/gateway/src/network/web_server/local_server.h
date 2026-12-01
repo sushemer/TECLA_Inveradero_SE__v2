@@ -9,6 +9,7 @@
 #include "freertos/semphr.h"
 #include "rssi_monitor.h"
 #include "reading_average.h"
+#include "telemetry_cache.h"
 #include "gateway_network_settings.h"
 
 #define TECLA_LOCAL_SERVER_MAX_NODES 12U
@@ -41,6 +42,7 @@ typedef struct {
 
 typedef struct {
     bool valid;
+    uint32_t firmware_node_id;
     uint8_t protocol_version;
     uint8_t effective_mode;
     uint8_t node_health;
@@ -110,6 +112,7 @@ enum {
 esp_err_t tecla_gateway_local_server_start(tecla_rssi_monitor_t *monitor,
                                            SemaphoreHandle_t monitor_mutex,
                                            tecla_gateway_reading_average_cache_t *average_cache,
+                                           tecla_gateway_telemetry_cache_t *local_telemetry_cache,
                                            const uint32_t *firmware_node_ids,
                                            uint8_t node_count,
                                            const tecla_gateway_network_settings_t *network_settings,

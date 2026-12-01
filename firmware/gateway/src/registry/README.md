@@ -18,7 +18,7 @@
 - En la primera actualización desde el formato antiguo, que solo guardaba IDs/MAC, ese registro se acepta temporalmente para descubrimiento. No tiene mapeo de sensores y no habilita traducir telemetría hasta sincronizar un manifiesto válido.
 - Para ocupar menos NVS, la página reconstruye los nombres de ranuras que este firmware conoce. Una ranura desconocida se muestra con su código, sin inventar sensor ni canal.
 - La copia no almacena lecturas, promedios, RSSI, credenciales ni órdenes. Las lecturas pendientes y los promedios siguen siendo volátiles en RAM; el promedio ambiental requiere cinco muestras válidas distintas dentro de cinco horas.
-- Esta copia de configuración no autoriza comandos offline. La integración de órdenes HTTP, lease, envío por radio, ACK del nodo y reporte al servidor sigue pendiente.
+- Esta copia de configuración no autoriza comandos offline. El consumidor HTTP→FIFO NVS→ESP-NOW y el reporte de ACK están conectados en el código v3; cada envío sigue requiriendo autorización reciente del servidor. La integración permanece desactivada por defecto y no tiene prueba ESP-IDF/hardware de extremo a extremo.
 
 ## Configuración y límites de la prueba
 

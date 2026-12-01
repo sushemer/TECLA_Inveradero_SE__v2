@@ -29,6 +29,7 @@
 #include "gateway_api_url.h"
 #include "gateway_network_settings.h"
 #include "reading_average.h"
+#include "telemetry_cache.h"
 #if defined(CONFIG_TECLA_GATEWAY_WIRE_V3_RADIO) && CONFIG_TECLA_GATEWAY_WIRE_V3_RADIO
 #include "discovery_candidate.h"
 #include "command_wire_bridge.h"
@@ -89,6 +90,7 @@
 #define HTTP_TIMEOUT_MS 5000
 #define WIFI_RETRY_DELAY_MS 500U
 #define ESPNOW_TX_CALLBACK_TIMEOUT_MS 500U
+#define GATEWAY_LOCAL_DIAGNOSTIC_RETENTION_US UINT64_C(18000000000)
 
 #ifndef TECLA_GATEWAY_LOCAL_AP_SSID
 #define TECLA_GATEWAY_LOCAL_AP_SSID "TECLA-Gateway"
@@ -105,6 +107,7 @@ static SemaphoreHandle_t espnow_tx_mutex;
 static tecla_espnow_tx_gate_t espnow_tx_gate;
 static tecla_rssi_monitor_t rssi_monitor;
 static SemaphoreHandle_t rssi_mutex;
+static tecla_gateway_telemetry_cache_t gateway_local_telemetry_cache;
 #if defined(CONFIG_TECLA_GATEWAY_WIRE_V3_RADIO) && CONFIG_TECLA_GATEWAY_WIRE_V3_RADIO
 static tecla_gateway_reading_average_cache_t gateway_average_cache;
 #endif
@@ -1755,6 +1758,11 @@ static esp_err_t iniciar_wifi(void)
 #else
         NULL,
 #endif
+#if defined(CONFIG_TECLA_GATEWAY_WIRE_V3_RADIO) && CONFIG_TECLA_GATEWAY_WIRE_V3_RADIO
+        &gateway_local_telemetry_cache,
+#else
+        NULL,
+#endif
         local_node_ids, local_node_count, &network_settings,
         TECLA_GATEWAY_LOCAL_AP_PASSWORD));
     const esp_err_t local_registry_err = actualizar_registro_pagina_local(
@@ -2003,6 +2011,42 @@ static bool average_manifest_filter(void *context, uint32_t firmware_node_id,
             filter->measurement_codes[i] == measurement_code) return true;
     return false;
 }
+
+#if defined(CONFIG_TECLA_GATEWAY_WIRE_V3_RADIO) && CONFIG_TECLA_GATEWAY_WIRE_V3_RADIO
+/* Caller holds gateway_v3_mutex, so the exact mapping cannot change while
+ * this frame is routed into the local-only diagnostic cache. */
+static void cache_local_maintenance_frame_locked(
+    const gateway_v3_rx_item_t *item,
+    const tecla_wire_v3_header_t *header,
+    const tecla_wire_v3_telemetry_t *telemetry)
+{
+    if (item == NULL || header == NULL || telemetry == NULL || rssi_mutex == NULL)
+        return;
+    const tecla_gateway_telemetry_manifest_t *matched = NULL;
+    for (uint8_t i = 0U; i < GATEWAY_MANIFEST_HISTORY_SLOTS; ++i) {
+        const tecla_gateway_telemetry_manifest_t *candidate =
+            &gateway_telemetry_manifest_history[i];
+        if (candidate->valid &&
+            memcmp(candidate->manifest_revision, telemetry->manifest_revision, 32U) == 0 &&
+            memcmp(candidate->assignment_revision, telemetry->assignment_revision, 32U) == 0) {
+            matched = candidate;
+            break;
+        }
+    }
+    if (matched == NULL) return;
+    if (xSemaphoreTake(rssi_mutex, portMAX_DELAY) != pdTRUE) return;
+    const tecla_gateway_cache_status_t status =
+        tecla_gateway_telemetry_cache_store_frame(&gateway_local_telemetry_cache,
+            matched, header, telemetry, item->captured_monotonic_us,
+            (uint64_t)esp_timer_get_time());
+    xSemaphoreGive(rssi_mutex);
+    if (status != TECLA_CACHE_OK && status != TECLA_CACHE_DUPLICATE &&
+        status != TECLA_CACHE_FILTERED) {
+        ESP_LOGW(TAG, "Lecturas locales de mantenimiento no almacenadas (%u)",
+                 (unsigned)status);
+    }
+}
+#endif
 
 static void procesar_command_ack_v3(const gateway_v3_rx_item_t *item,
                                     const tecla_wire_v3_header_t *header,
@@ -2639,11 +2683,17 @@ static void procesar_v3_gateway(void *arg)
                 xSemaphoreTake(gateway_v3_mutex, portMAX_DELAY) == pdTRUE) {
                 result = tecla_wire_v3_gateway_dispatch_frame(&gateway_v3_dispatch,
                     item.source_mac, item.frame, item.frame_len, enviar_ack_v3, NULL);
+                if (result == TECLA_WIRE_V3_DISPATCH_ACCEPTED ||
+                    result == TECLA_WIRE_V3_DISPATCH_DUPLICATE ||
+                    result == TECLA_WIRE_V3_DISPATCH_CACHE_FULL ||
+                    result == TECLA_WIRE_V3_DISPATCH_ACK_TX_FAILED) {
+                    cache_local_maintenance_frame_locked(&item, &typed_header,
+                                                         &typed_message.telemetry);
+                }
                 xSemaphoreGive(gateway_v3_mutex);
             }
             const bool local_diagnostic_candidate =
                 result == TECLA_WIRE_V3_DISPATCH_ACCEPTED ||
-                result == TECLA_WIRE_V3_DISPATCH_CACHE_FULL ||
                 result == TECLA_WIRE_V3_DISPATCH_ACK_TX_FAILED;
             tecla_gateway_local_average_filter_t average_filter = {0};
             if (local_diagnostic_candidate) {
@@ -3558,6 +3608,10 @@ static void procesar_cola(void *arg)
 void app_main(void)
 {
     tecla_rssi_monitor_init(&rssi_monitor);
+    ESP_ERROR_CHECK(tecla_gateway_telemetry_cache_init(
+        &gateway_local_telemetry_cache,
+        GATEWAY_LOCAL_DIAGNOSTIC_RETENTION_US) == TECLA_CACHE_OK
+            ? ESP_OK : ESP_ERR_INVALID_STATE);
 #if defined(CONFIG_TECLA_GATEWAY_WIRE_V3_RADIO) && CONFIG_TECLA_GATEWAY_WIRE_V3_RADIO
     tecla_gateway_reading_average_init(&gateway_average_cache);
 #endif

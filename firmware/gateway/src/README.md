@@ -1,25 +1,25 @@
 # Estructura del gateway
 
-`src/CMakeLists.txt` registra el componente ESP-IDF y `app/app_main.c` coordina Wi-Fi, ESP-NOW, recepción legacy v2, recepción v3 opcional, consulta del manifiesto y servidor web local.
+`src/CMakeLists.txt` registra el componente ESP-IDF. `app/app_main.c` coordina la ruta legacy v2 y una ruta v3 opcional para manifiesto, gestión de nodos, telemetría, órdenes y diagnósticos locales.
 
 | Ruta | Función y estado |
 |---|---|
-| `app/app_main.c` | V2 recibe datos y los manda al endpoint legacy. V3 opcional valida ID+MAC, responde al aviso de nodo despierto y mantiene una FIFO temporal RAM de 64 tramas; actualiza RSSI, reporte local y promedio ambiental. |
-| `registry/gateway_registry.c/.h` | Última asignación v3 de ID técnico + MAC, hash de manifiesto/asignación; se persiste en NVS. No incluye el inventario completo de sensores. |
-| `queue/command_queue.c/.h` | Cola durable de comandos NVS. Inicializada pero sin flujo HTTP lease/dispatch → radio → ACK terminal integrado. |
-| `diagnostics/rssi_monitor.c/.h` | RSSI por paquete en RAM, independiente de datos ambientales. |
-| `diagnostics/reading_average.c/.h` | Promedio en RAM de las cinco muestras ambientales válidas más recientes por serie, con ventana de cinco horas y mínimo cinco. Filtra por capability declarada o asignación vigente del manifiesto. |
-| `network/web_server/local_server.c/.h` | Panel local `/`, `GET /api/nodes`, `GET /api/averages` y configuración de red. Muestra lista vinculada, sensores asignados, último reporte, etapa de instrucción y RSSI sin inferir conexión actual. |
-| `network/gateway_api_url.c/.h` | Construye URL central a partir de una base configurable. |
-| `network/gateway_network_settings.c/.h` | Guarda URL base y credenciales de red localmente en NVS; la URL por sí sola no prueba conectividad. |
-| `diagnostics/telemetry_cache.c/.h` | Fuente experimental, excluida del CMake activo. |
+| `app/app_main.c` | V2 mantiene el envío legacy. V3 valida ID+MAC, consulta manifiesto/órdenes, responde a nodos despiertos, administra FIFO raw volátil, telemetría HTTP, cola de comandos, RSSI, último reporte, medias y caché de mantenimiento. V3 está desactivado por defecto. |
+| `registry/gateway_registry.c/.h` | Lista ID técnico + MAC, usada para allowlist. |
+| `registry/gateway_manifest_cache.c/.h` | Snapshot compacto completo con revisiones, nodos, sensores, ranuras y tipos SQL. `gateway_manifest_cache_nvs.*` lo valida y guarda completo en NVS; no confundir con la lista antigua ID/MAC. |
+| `queue/command_queue.c/.h` | FIFO durable de comandos en NVS; consumidor HTTP status/lease/dispatch, radio, ACK y reporte están conectados en código v3. Solo transmite con una autorización reciente. |
+| `diagnostics/rssi_monitor.c/.h` | RSSI por trama en RAM, separado de datos ambientales. |
+| `diagnostics/reading_average.c/.h` | Promedia en RAM las cinco muestras ambientales válidas más recientes por nodo/ranura/medición dentro de cinco horas. No guarda ni envía agregados. |
+| `diagnostics/telemetry_cache.c/.h` | Hasta 16 lecturas individuales de sensores `EN MANTENIMIENTO` por cinco horas, solo local, RAM y pérdida tras reinicio. Se filtra usando el manifiesto exacto. |
+| `network/web_server/local_server.c/.h` | Página local `/`, `/api/nodes`, `/api/averages`, `/api/local-readings` y configuración de red. Muestra inventario de manifiesto, capacidades declaradas, últimos reportes, gestión, RSSI, medias y lecturas diagnósticas locales. |
+| `telemetry/telemetry_bridge.c/.h` | Verifica revisión, mapea ranura a sensor/tipo SQL del manifiesto y crea POST v3 de lecturas crudas. |
+| `network/gateway_api_url.c/.h` | Construye URL central desde una base configurable localmente. |
+| `network/gateway_network_settings.c/.h` | Guarda SSID/clave de router y URL base en NVS. La página no permite cambiar ID SQL ni clave individual del gateway. |
 
-## Direcciones del intercambio y límites
+## Flujo y límites
 
-Con Kconfig v3 activado, gateway consulta `GET /api/gateway/v1/manifest` cada 60 s mientras tiene STA conectada y aplica la lista explícita ID/MAC. La consulta es gateway → API. La lista NVS de último recurso contiene identidad y MAC; el inventario de sensores del API se muestra cuando se obtiene el manifiesto, pero no se guarda en esa copia local.
+Con `CONFIG_TECLA_GATEWAY_WIRE_V3_RADIO=y`, gateway consulta manifiesto cada 60 s cuando hay STA; el snapshot completo validado queda en NVS. El nodo despierta, anuncia capacidades/heartbeat, espera ventana de gestión y mide solo si recibe `SAMPLE_REQUEST`. No se contacta por radio a nodos dormidos. Los comandos pasan por status→lease→dispatch de servidor y FIFO durable local antes de radio; APPLIED/REJECTED requiere ACK de aplicación correlacionado. Una orden recibida por gateway o callback MAC no significa que el nodo la haya aplicado.
 
-Con ambas opciones Kconfig v3 activadas, el nodo anuncia capacidades al despertar y envía HEARTBEAT repetido durante una ventana de gestión de hasta 5 s. El gateway verifica el par ID+MAC de la lista y responde por unicast `SAMPLE_REQUEST` o `SAMPLE_SKIP`; una repetición idéntica del HEARTBEAT recibe la misma respuesta. El nodo confirma la instrucción con boot/seq correlacionados y solo mide después de recibir `SAMPLE_REQUEST`. No se intenta contactar por radio a nodos dormidos. La política usa el modo que reporta el nodo, respeta el estado administrativo y la cadencia de lectura del manifiesto vigente, y usa el último intervalo reportado si no hay manifiesto. Una orden recibida por radio sigue sin ser un ACK de lectura.
+La página local muestra si el registro viene de API, última copia válida o respaldo. Un nodo sin reporte no se presenta como desconectado. El promedio exige cinco muestras válidas recientes y se pierde al reiniciar. El caché de mantenimiento es de hasta 16 lecturas y cinco horas, solo local; el caché no es almacenamiento permanente. La FIFO raw de telemetría central tiene 64 frames en RAM; al llenarse aplica NACK/backpressure y no preserva nuevas muestras para envío central. Los buffers de telemetría, RSSI, reportes, medias y mantenimiento no son durables.
 
-La página local muestra la vinculación ID/MAC, inventario API disponible, capacidades declaradas por firmware, RSSI, último reporte, instrucción/ACK y promedio. El promedio usa hasta las cinco muestras válidas más recientes por sensor/medición, necesita cinco para mostrar una media y caduca a las cinco horas. Si el manifiesto no está disponible tras reinicio, se conserva ID/MAC, pero no asignación detallada de sensores. La cola de tramas raw tiene capacidad 64 y es volátil; al llenarse, el gateway responde NACK para aplicar backpressure, pero conserva la medición recibida en sus diagnósticos/promedio local. No hay consumidor de ingestión v3 a API; al llenarse la cola raw no se preservan muestras nuevas para entrega central. Promedios, reportes y RSSI no sobreviven reinicio. V3 permanece desactivado por defecto y la ruta v2 legacy se mantiene aparte.
-
-No hay build ESP-IDF, prueba de radio ni prueba física confirmada en este bloque. No presentar el flujo completo como verificado.
+No se ha hecho build ESP-IDF, prueba física, ni recorrido extremo a extremo API↔gateway↔nodo. La página local y funciones v3 están detrás de configuración experimental; no presentarlas como validadas en placa.
