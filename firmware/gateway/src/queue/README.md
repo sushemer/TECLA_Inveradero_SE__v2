@@ -26,6 +26,12 @@ El ACK de UNKNOWN puede omitir boot_id y seq cuando el nodo nunca confirmó rece
 
 Un ACK terminal tardío correlacionado puede actualizar un deadletter UNKNOWN_CONFIRMED a APPLIED o REJECTED; el resultado se conserva hasta el ACK durable del backend. La API acepta esta reconciliación desde SIN_CONFIRMACION durante una ventana configurable, 30 días por omisión y entre 1 y 365 días. Tras el vencimiento, /status puede confirmar result_unknown_final=true y remove_reported=true; finalize_unknown_deadletter() retira el tombstone local porque el servidor ya cerró esa reconciliación. La fila e historial del comando permanecen en el backend.
 
+## Puente de ACK wire v3
+
+El procesador del gateway ahora reconoce `COMMAND_ACK` recibido por ESP-NOW cuando la opción de radio v3 está habilitada. Antes de tocar la cola, exige que el firmware ID y la MAC de origen estén vinculados en el registro cargado. El puente `commands/command_wire_bridge.c` valida el command_id, nodo, revisiones, boot_id, secuencia y etapa; APPLIED debe declarar exactamente la revisión target. La cola valida además que el estado previo permita esa transición y guarda el ACK en NVS. Los ACK APPLIED/REJECTED tardíos pueden actualizar su tombstone correlacionado.
+
+La prueba host `firmware/gateway/tests/command_wire_bridge_test.c` cubre el mapeo y el rechazo de envelopes incompatibles. No prueba el transporte ESP-NOW ni la persistencia NVS.
+
 La zona deadletter tiene capacidad fija 8. Si está llena, release_unknown() devuelve ESP_ERR_NO_MEM y conserva el UNKNOWN en la cabeza activa; no descarta auditoría ni avanza la FIFO. En producción, generar alerta al alcanzar 6/8 tombstones y monitorear la ocupación; no aceptar uso sostenido sin definir capacidad, retención y procedimiento de guardia. Para liberar espacio, consultar /status por cada UNKNOWN, esperar a que el backend confirme result_unknown_final=true y remove_reported=true al terminar la ventana tardía, ejecutar finalize_unknown_deadletter() y verificar que disminuyó el contador. Para APPLIED/REJECTED, retirar solo después del ACK durable individual del backend. Si el backend aún no confirma estado final, conservar el tombstone y escalar; no borrar NVS ni liberar FIFO manualmente.
 
 ## Lease one-shot, retry y reinicios
@@ -48,6 +54,4 @@ Las secuencias de ACK son crecientes dentro de un boot_id y no envuelven: el nod
 
 Cada enqueue, dispatch autorizado, retry, ACK de nodo, transición a UNKNOWN, confirmación de UNKNOWN, reconciliación tardía y retiro de resultado escribe y confirma el snapshot NVS antes de actualizar RAM. La cola activa y deadletter son independientes de la caché de telemetría. La cola llena rechaza nuevas órdenes sin expulsar registros anteriores.
 
-tecla_gateway_command_queue_retry_delay_ms() calcula backoff 1, 2, 4…60 s; TECLA_GATEWAY_COMMAND_GAP_MS define 1 s entre órdenes terminales. El consumidor actual no existe todavía, por lo que no aplica estos temporizadores ni hace el flujo HTTP/radio.
-
-Este módulo no está conectado al sondeo HTTP, lease/dispatch, transmisión ESP-NOW, receptor de ACK ni página local. La API define el contrato, pero no hay confirmación de extremo a extremo ni prueba en hardware. Una orden no puede presentarse como recibida por el nodo solo porque llegó al gateway.
+tecla_gateway_command_queue_retry_delay_ms() calcula backoff 1, 2, 4…60 s; TECLA_GATEWAY_COMMAND_GAP_MS define 1 s entre órdenes terminales. El consumidor actual no existe todavía, por lo que no aplica estos temporizadores ni hace el flujo HTTP de sondeo, lease, dispatch y reporte de resultado. Tampoco hay transmisor de COMMAND_CONFIG o aplicación/ACK de comandos en el nodo; por ello, el nuevo receptor de ACK no puede completar por sí solo una orden real. No hay confirmación de extremo a extremo ni prueba en hardware. Una orden no puede presentarse como recibida o aplicada por el nodo solo porque llegó al gateway.

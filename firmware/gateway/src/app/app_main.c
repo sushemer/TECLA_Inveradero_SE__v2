@@ -29,6 +29,7 @@
 #include "reading_average.h"
 #if defined(CONFIG_TECLA_GATEWAY_WIRE_V3_RADIO) && CONFIG_TECLA_GATEWAY_WIRE_V3_RADIO
 #include "discovery_candidate.h"
+#include "command_wire_bridge.h"
 #include "tecla_wire_v3.h"
 #include "gateway_dispatch.h"
 #include "gateway_registry.h"
@@ -902,6 +903,76 @@ static bool average_manifest_filter(void *context, uint32_t firmware_node_id,
     return false;
 }
 
+static void procesar_command_ack_v3(const gateway_v3_rx_item_t *item,
+                                    const tecla_wire_v3_header_t *header,
+                                    const tecla_wire_v3_command_ack_t *wire_ack)
+{
+    if (item == NULL || header == NULL || wire_ack == NULL) return;
+    bool authorized = false;
+    if (gateway_v3_mutex != NULL &&
+        xSemaphoreTake(gateway_v3_mutex, pdMS_TO_TICKS(250)) == pdTRUE) {
+        authorized = tecla_wire_v3_gateway_is_bound(&gateway_v3_dispatch,
+            header->firmware_node_id, item->source_mac);
+        xSemaphoreGive(gateway_v3_mutex);
+    }
+    if (!authorized) {
+        ESP_LOGW(TAG, "COMMAND_ACK descartado: ID %lu/MAC no está vinculado",
+            (unsigned long)header->firmware_node_id);
+        return;
+    }
+
+    tecla_gateway_command_t command = {0};
+    tecla_gateway_command_ack_t queue_ack = {0};
+    esp_err_t err = tecla_gateway_command_queue_peek(&command);
+    if (err == ESP_OK && memcmp(command.command_id, wire_ack->command_id,
+            TECLA_GATEWAY_COMMAND_ID_BYTES) == 0) {
+        if (!tecla_gateway_command_wire_ack_to_queue(
+                &command, header, wire_ack, &queue_ack)) {
+            ESP_LOGW(TAG, "COMMAND_ACK de la orden activa no coincide con nodo/revisión/etapa");
+            return;
+        }
+        err = tecla_gateway_command_queue_mark_result(command.queue_sequence,
+                                                       &queue_ack);
+        if (err == ESP_OK) {
+            registrar_rssi_v3(item, header->firmware_node_id);
+            ESP_LOGI(TAG, "COMMAND_ACK persistido: nodo %lu, etapa %u, seq %lu; pendiente de reporte HTTP durable",
+                (unsigned long)header->firmware_node_id,
+                (unsigned)wire_ack->stage, (unsigned long)header->seq);
+        } else {
+            ESP_LOGW(TAG, "COMMAND_ACK correlacionado pero no persistido en cola (%s)",
+                esp_err_to_name(err));
+        }
+        return;
+    }
+
+    uint8_t deadletter_count = 0U;
+    if (tecla_gateway_command_queue_get_deadletter_count(&deadletter_count) != ESP_OK)
+        return;
+    for (uint8_t i = 0U; i < deadletter_count; ++i) {
+        memset(&command, 0, sizeof(command));
+        if (tecla_gateway_command_queue_peek_deadletter(i, &command) != ESP_OK ||
+            memcmp(command.command_id, wire_ack->command_id,
+                   TECLA_GATEWAY_COMMAND_ID_BYTES) != 0) continue;
+        if (!tecla_gateway_command_wire_ack_to_queue(
+                &command, header, wire_ack, &queue_ack) ||
+            (queue_ack.state != TECLA_GATEWAY_CMD_APPLIED &&
+             queue_ack.state != TECLA_GATEWAY_CMD_REJECTED)) {
+            ESP_LOGW(TAG, "COMMAND_ACK tardío no coincide con tombstone o no es terminal");
+            return;
+        }
+        err = tecla_gateway_command_queue_mark_late_result(&queue_ack);
+        if (err == ESP_OK) {
+            registrar_rssi_v3(item, header->firmware_node_id);
+            ESP_LOGI(TAG, "COMMAND_ACK terminal tardío persistido para nodo %lu; pendiente de reporte HTTP durable",
+                (unsigned long)header->firmware_node_id);
+        } else {
+            ESP_LOGW(TAG, "COMMAND_ACK tardío no persistido (%s)", esp_err_to_name(err));
+        }
+        return;
+    }
+    ESP_LOGW(TAG, "COMMAND_ACK sin orden activa ni tombstone correlacionado; ignorado");
+}
+
 static void procesar_v3_gateway(void *arg)
 {
     (void)arg;
@@ -1085,6 +1156,9 @@ static void procesar_v3_gateway(void *arg)
                 if (ack_err != ESP_OK && ack_err != ESP_ERR_INVALID_STATE)
                     ESP_LOGW(TAG, "ACK de gestión no actualizado localmente (%s)", esp_err_to_name(ack_err));
             }
+        } else if (received.header.type == TECLA_WIRE_V3_COMMAND_ACK) {
+            procesar_command_ack_v3(&item, &typed_header,
+                                    &typed_message.command_ack);
         } else if (received.header.type == TECLA_WIRE_V3_TELEMETRY) {
             if (gateway_v3_mutex != NULL &&
                 xSemaphoreTake(gateway_v3_mutex, portMAX_DELAY) == pdTRUE) {
