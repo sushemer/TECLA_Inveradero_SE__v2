@@ -33,6 +33,8 @@
 #include "gateway_dispatch.h"
 #include "gateway_registry.h"
 #include "gateway_registry_nvs.h"
+#include "gateway_manifest_cache.h"
+#include "gateway_manifest_cache_nvs.h"
 #include "telemetry_bridge.h"
 #include "manifest_config_builder.h"
 #endif
@@ -119,10 +121,12 @@ static bool gateway_v3_ready;
 static tecla_gateway_registry_snapshot_t gateway_registry_snapshot;
 static bool gateway_registry_snapshot_found;
 static bool gateway_registry_snapshot_invalid;
+static bool gateway_manifest_cache_found;
 static tecla_gateway_local_manifest_node_t gateway_manifest_local_nodes[TECLA_GATEWAY_REGISTRY_MAX_NODES];
 static tecla_gateway_local_manifest_node_t gateway_manifest_local_nodes_staging[TECLA_GATEWAY_REGISTRY_MAX_NODES];
 static tecla_gateway_telemetry_manifest_t gateway_telemetry_manifest_history[GATEWAY_MANIFEST_HISTORY_SLOTS];
 static tecla_gateway_telemetry_manifest_t gateway_telemetry_manifest_staging;
+static tecla_gateway_manifest_cache_t gateway_manifest_cache_staging;
 static int gateway_telemetry_current_manifest_slot = -1;
 typedef struct {
     bool valid;
@@ -247,6 +251,81 @@ static uint8_t map_administrative_state(const char *state, bool is_sensor)
         return TECLA_GATEWAY_ADMIN_RETIRED;
     if (strcmp(state, "FALLANDO") == 0) return TECLA_GATEWAY_ADMIN_FAULT;
     return TECLA_GATEWAY_ADMIN_UNKNOWN;
+}
+
+static const char *manifest_administrative_state_name(uint8_t state)
+{
+    switch (state) {
+    case TECLA_GATEWAY_ADMIN_OPERATIONAL: return "OPERATIVO";
+    case TECLA_GATEWAY_ADMIN_INACTIVE: return "INACTIVO";
+    case TECLA_GATEWAY_ADMIN_MAINTENANCE: return "EN MANTENIMIENTO";
+    case TECLA_GATEWAY_ADMIN_RETIRED: return "RETIRADO";
+    case TECLA_GATEWAY_ADMIN_FAULT: return "FALLANDO";
+    default: return "DESCONOCIDO";
+    }
+}
+
+static bool manifest_cache_to_local_nodes(
+    const tecla_gateway_manifest_cache_t *cache,
+    tecla_gateway_local_manifest_node_t *local_nodes)
+{
+    if (cache == NULL || local_nodes == NULL ||
+        cache->telemetry.node_count > TECLA_GATEWAY_REGISTRY_MAX_NODES)
+        return false;
+    memset(local_nodes, 0,
+        sizeof(*local_nodes) * TECLA_GATEWAY_REGISTRY_MAX_NODES);
+    for (uint8_t i = 0U; i < cache->telemetry.node_count; ++i) {
+        const tecla_gateway_telemetry_node_map_t *node = &cache->telemetry.nodes[i];
+        tecla_gateway_local_manifest_node_t *local_node = &local_nodes[i];
+        local_node->firmware_node_id = node->firmware_node_id;
+        local_node->sample_interval_seconds = node->sample_interval_seconds;
+        local_node->management_poll_interval_seconds =
+            cache->management_poll_interval_seconds[i];
+        (void)snprintf(local_node->administrative_state,
+            sizeof(local_node->administrative_state), "%s",
+            manifest_administrative_state_name(node->administrative_state));
+        local_node->sensor_count = node->sensor_count;
+        for (uint8_t j = 0U; j < node->sensor_count; ++j) {
+            const tecla_gateway_telemetry_sensor_map_t *sensor = &node->sensors[j];
+            tecla_gateway_local_manifest_sensor_t *local_sensor =
+                &local_node->sensors[j];
+            local_sensor->sensor_id = sensor->sensor_id;
+            local_sensor->wire_slot_code = sensor->slot_code;
+            (void)snprintf(local_sensor->administrative_state,
+                sizeof(local_sensor->administrative_state), "%s",
+                manifest_administrative_state_name(sensor->administrative_state));
+            if (!tecla_gateway_telemetry_slot_identity(sensor->slot_code,
+                    local_sensor->sensor_firmware_id,
+                    sizeof(local_sensor->sensor_firmware_id),
+                    local_sensor->channel, sizeof(local_sensor->channel))) {
+                (void)snprintf(local_sensor->sensor_firmware_id,
+                    sizeof(local_sensor->sensor_firmware_id),
+                    "slot-v3-%u", (unsigned)sensor->slot_code);
+                (void)snprintf(local_sensor->channel,
+                    sizeof(local_sensor->channel), "No disponible en la copia local");
+            }
+        }
+    }
+    return true;
+}
+
+static bool make_manifest_cache(uint32_t gateway_id,
+    const tecla_gateway_registry_snapshot_t *snapshot,
+    const tecla_gateway_telemetry_manifest_t *telemetry_manifest,
+    const tecla_gateway_local_manifest_node_t *local_nodes,
+    tecla_gateway_manifest_cache_t *cache)
+{
+    if (snapshot == NULL || telemetry_manifest == NULL || local_nodes == NULL ||
+        cache == NULL) return false;
+    memset(cache, 0, sizeof(*cache));
+    cache->gateway_id = gateway_id;
+    cache->registry = *snapshot;
+    cache->telemetry = *telemetry_manifest;
+    for (uint8_t i = 0U; i < snapshot->node_count; ++i)
+        cache->management_poll_interval_seconds[i] =
+            local_nodes[i].management_poll_interval_seconds;
+    return tecla_gateway_manifest_cache_validate(cache, gateway_id) ==
+        TECLA_GATEWAY_MANIFEST_CACHE_OK;
 }
 
 static bool manifest_to_registry(const char *json, size_t json_length,
@@ -581,6 +660,11 @@ static esp_err_t iniciar_wifi(void)
     if (local_registry_err != ESP_OK)
         ESP_LOGW(TAG, "La página conserva su lista inicial; no se actualizó el origen del registro (%s)",
                  esp_err_to_name(local_registry_err));
+#if defined(CONFIG_TECLA_GATEWAY_WIRE_V3_RADIO) && CONFIG_TECLA_GATEWAY_WIRE_V3_RADIO
+    if (gateway_manifest_cache_found && gateway_telemetry_current_manifest_slot >= 0)
+        actualizar_inventario_manifest_local(gateway_manifest_local_nodes,
+            gateway_registry_snapshot.node_count);
+#endif
     tecla_gateway_local_server_set_network_status(
         (xEventGroupGetBits(wifi_events) & WIFI_CONNECTED_BIT) != 0U);
     ESP_LOGI(TAG, "Página de diagnóstico local disponible en http://192.168.4.1/");
@@ -1180,6 +1264,9 @@ static esp_err_t aplicar_manifest_runtime(
         memcmp(telemetry_manifest->assignment_revision, snapshot->assignment_revision, 32U) != 0 ||
         tecla_gateway_registry_validate(snapshot) != TECLA_GATEWAY_REGISTRY_OK)
         return ESP_ERR_INVALID_ARG;
+    if (!make_manifest_cache((uint32_t)TECLA_GATEWAY_SQL_ID, snapshot,
+            telemetry_manifest, local_nodes, &gateway_manifest_cache_staging))
+        return ESP_ERR_INVALID_ARG;
     if (gateway_v3_mutex == NULL || xSemaphoreTake(gateway_v3_mutex, pdMS_TO_TICKS(250)) != pdTRUE)
         return ESP_ERR_TIMEOUT;
     const bool same_registry = gateway_registry_snapshot_found &&
@@ -1217,7 +1304,8 @@ static esp_err_t aplicar_manifest_runtime(
         return ESP_ERR_INVALID_STATE;
     }
 
-    esp_err_t err = tecla_gateway_registry_nvs_save(snapshot);
+    esp_err_t err = tecla_gateway_manifest_cache_nvs_save(
+        (uint32_t)TECLA_GATEWAY_SQL_ID, &gateway_manifest_cache_staging);
     if (err != ESP_OK) {
         const tecla_wire_v3_binding_t *old_nodes = gateway_registry_snapshot_found
             ? gateway_registry_snapshot.nodes : gateway_v3_bindings;
@@ -1227,8 +1315,14 @@ static esp_err_t aplicar_manifest_runtime(
         (void)tecla_wire_v3_gateway_dispatch_set_bindings(&gateway_v3_dispatch,
             old_count == 0U ? NULL : old_nodes, old_count);
         xSemaphoreGive(gateway_v3_mutex);
+        ESP_LOGE(TAG, "No se aplicó el manifiesto: no se pudo guardar la copia local completa (%s)",
+                 esp_err_to_name(err));
         return err;
     }
+    const esp_err_t registry_err = tecla_gateway_registry_nvs_save(snapshot);
+    if (registry_err != ESP_OK)
+        ESP_LOGW(TAG, "La copia LKG completa quedó guardada; no se pudo refrescar el respaldo antiguo de MAC (%s)",
+                 esp_err_to_name(registry_err));
 
     tecla_gateway_registry_snapshot_t previous = gateway_registry_snapshot;
     if (!gateway_registry_snapshot_found && !gateway_registry_snapshot_invalid &&
@@ -1241,6 +1335,7 @@ static esp_err_t aplicar_manifest_runtime(
     gateway_registry_snapshot = *snapshot;
     gateway_registry_snapshot_found = true;
     gateway_registry_snapshot_invalid = false;
+    gateway_manifest_cache_found = true;
     const bool revisions_changed = gateway_telemetry_current_manifest_slot < 0 ||
         !map_hash_equal(&gateway_telemetry_manifest_history[
             gateway_telemetry_current_manifest_slot], telemetry_manifest);
@@ -1698,7 +1793,7 @@ static esp_err_t iniciar_espnow(void)
         if (peers_ready && xTaskCreate(procesar_v3_gateway, "gateway_v3_rx", 4096,
                                        NULL, 6, NULL) == pdPASS) {
             gateway_v3_ready = true;
-            ESP_LOGI(TAG, "Receptor v3 activo: %u bindings iniciales; telemetría central queda pendiente hasta sincronizar el manifiesto",
+            ESP_LOGI(TAG, "Receptor v3 activo: %u vínculos iniciales; se requiere manifiesto válido guardado o sincronizado para traducir telemetría",
                      (unsigned)initial_binding_count);
         } else {
             ESP_LOGE(TAG, "Receptor v3 no disponible; la ruta legacy permanece activa");
@@ -1931,16 +2026,56 @@ void app_main(void)
                  settings_loaded ? "NVS" : "valores iniciales de compilación");
     }
 #if defined(CONFIG_TECLA_GATEWAY_WIRE_V3_RADIO) && CONFIG_TECLA_GATEWAY_WIRE_V3_RADIO
-    const esp_err_t registry_load = tecla_gateway_registry_nvs_load(
-        &gateway_registry_snapshot, &gateway_registry_snapshot_found);
-    if (registry_load != ESP_OK) {
+    if (TECLA_GATEWAY_SQL_ID == 0U) {
         gateway_registry_snapshot_invalid = true;
         gateway_registry_snapshot_found = false;
-        ESP_LOGE(TAG, "Snapshot de asignaciones v3 inválido (%s); no se borra NVS ni se abre la allowlist radio",
-                 esp_err_to_name(registry_load));
-    } else if (gateway_registry_snapshot_found) {
-        ESP_LOGI(TAG, "Recuperado manifiesto local: %u nodos; se conserva hasta validar uno nuevo desde API",
-                 (unsigned)gateway_registry_snapshot.node_count);
+        ESP_LOGE(TAG, "No se cargan asignaciones v3 sin un ID SQL de gateway configurado");
+    } else {
+        bool cache_entry_found = false;
+        const esp_err_t cache_load = tecla_gateway_manifest_cache_nvs_load(
+            (uint32_t)TECLA_GATEWAY_SQL_ID, &gateway_manifest_cache_staging,
+            &cache_entry_found);
+        if (cache_load == ESP_OK && cache_entry_found) {
+            gateway_registry_snapshot = gateway_manifest_cache_staging.registry;
+            gateway_registry_snapshot_found = true;
+            gateway_registry_snapshot_invalid = false;
+            gateway_manifest_cache_found = true;
+            gateway_telemetry_manifest_history[0] = gateway_manifest_cache_staging.telemetry;
+            gateway_telemetry_current_manifest_slot = 0;
+            if (!manifest_cache_to_local_nodes(&gateway_manifest_cache_staging,
+                    gateway_manifest_local_nodes)) {
+                gateway_registry_snapshot_found = false;
+                gateway_registry_snapshot_invalid = true;
+                gateway_manifest_cache_found = false;
+                gateway_telemetry_current_manifest_slot = -1;
+                memset(gateway_telemetry_manifest_history, 0,
+                       sizeof(gateway_telemetry_manifest_history));
+                ESP_LOGE(TAG, "Copia LKG no se pudo reconstruir; el gateway no usará asignaciones locales");
+            } else {
+                ESP_LOGI(TAG, "Manifiesto LKG completo recuperado para gateway %lu: %u nodos; se usa hasta validar uno nuevo desde API",
+                    (unsigned long)gateway_manifest_cache_staging.gateway_id,
+                    (unsigned)gateway_registry_snapshot.node_count);
+            }
+        } else if (cache_load != ESP_OK) {
+            gateway_registry_snapshot_invalid = true;
+            gateway_registry_snapshot_found = false;
+            ESP_LOGE(TAG, "Copia LKG inválida o inaccesible (%s); no se usará el registro antiguo ni se abrirá la allowlist radio",
+                     esp_err_to_name(cache_load));
+        } else {
+            /* Migrate the pre-cache ID/MAC snapshot for discovery only. It has no
+             * sensor mapping, so v3 measurements remain disabled until API sync. */
+            const esp_err_t registry_load = tecla_gateway_registry_nvs_load(
+                &gateway_registry_snapshot, &gateway_registry_snapshot_found);
+            if (registry_load != ESP_OK) {
+                gateway_registry_snapshot_invalid = true;
+                gateway_registry_snapshot_found = false;
+                ESP_LOGE(TAG, "Registro anterior de asignaciones inválido (%s); no se borra NVS",
+                         esp_err_to_name(registry_load));
+            } else if (gateway_registry_snapshot_found) {
+                ESP_LOGW(TAG, "Se recuperó el registro antiguo de ID/MAC (%u nodos), sin mapeo de sensores; sincronice API antes de procesar telemetría",
+                         (unsigned)gateway_registry_snapshot.node_count);
+            }
+        }
     }
 #endif
     uint8_t comandos_pendientes = 0U;
