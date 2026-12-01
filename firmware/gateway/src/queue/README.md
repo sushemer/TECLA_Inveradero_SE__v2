@@ -32,6 +32,8 @@ El procesador del gateway ahora reconoce `COMMAND_ACK` recibido por ESP-NOW cuan
 
 La prueba host `firmware/gateway/tests/command_wire_bridge_test.c` cubre el mapeo y el rechazo de envelopes incompatibles. No prueba el transporte ESP-NOW ni la persistencia NVS.
 
+El puente serializa el payload `COMMAND_CONFIG` como bytes wire v3 dentro de la FIFO NVS; no guarda el JSON del servidor ni un encabezado de radio obsoleto. Al despachar reconstruye la trama con el `firmware_node_id`, `boot_id` del nodo despierto y secuencia nueva del intento, y vuelve a validar UUID, longitud, versión, slots y revisiones antes de transmitir. La prueba host cubre serialización, reconstrucción por sesión y sobres de identidad/revisión incompatibles. El cliente HTTP aún no convierte DTOs del API a este payload ni solicita lease/dispatch.
+
 La zona deadletter tiene capacidad fija 8. Si está llena, release_unknown() devuelve ESP_ERR_NO_MEM y conserva el UNKNOWN en la cabeza activa; no descarta auditoría ni avanza la FIFO. En producción, generar alerta al alcanzar 6/8 tombstones y monitorear la ocupación; no aceptar uso sostenido sin definir capacidad, retención y procedimiento de guardia. Para liberar espacio, consultar /status por cada UNKNOWN, esperar a que el backend confirme result_unknown_final=true y remove_reported=true al terminar la ventana tardía, ejecutar finalize_unknown_deadletter() y verificar que disminuyó el contador. Para APPLIED/REJECTED, retirar solo después del ACK durable individual del backend. Si el backend aún no confirma estado final, conservar el tombstone y escalar; no borrar NVS ni liberar FIFO manualmente.
 
 ## Lease one-shot, retry y reinicios
