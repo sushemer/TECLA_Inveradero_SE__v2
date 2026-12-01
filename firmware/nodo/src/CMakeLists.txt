@@ -5,7 +5,8 @@ set(tecla_node_sources
     "configuracion/command_config_state.c" "storage/command_config_nvs.c"
     "storage/configuracion_nvs.c" "storage/node_identity.c" "storage/node_identity_nvs.c"
     "configuracion/manifest_config_state.c" "storage/manifest_config_nvs.c"
-    "../../comun/operacion/ciclo_nodo.c" "../../protocol/v3/tecla_wire_v3.c"
+    "../../comun/operacion/ciclo_nodo.c" "../../comun/operacion/espnow_tx_gate.c"
+    "../../protocol/v3/tecla_wire_v3.c"
 )
 set(tecla_node_requires dht driver nvs_flash)
 if(CONFIG_TECLA_NODE_IDENTITY_CONSOLE)

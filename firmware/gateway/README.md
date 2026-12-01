@@ -69,6 +69,13 @@ mapeo. Los sensores en mantenimiento y las lecturas con salud inválida no se
 envían como productivos; el gateway muestra el último reporte local, pero aún
 no conserva un historial durable local de esos valores.
 
+Nodo y gateway esperan el callback de envío ESP-NOW antes de iniciar otra trama.
+El límite de espera es 500 ms; si vence, el siguiente envío queda bloqueado hasta
+consumir el callback tardío o reiniciar el equipo. Ese callback confirma solo
+recepción MAC y no reemplaza el ACK de aplicación. La máquina de estados común
+`firmware/comun/operacion/espnow_tx_gate.c` tiene prueba host; el adaptador
+FreeRTOS/ESP-IDF aún requiere compilación y validación en placa.
+
 El transporte HTTP v3 y su mapping tienen pruebas host del módulo C, pero no se
 han ejecutado dentro de ESP-IDF ni contra una API y MySQL reales. La opción v3
 requiere configurar URL, ID SQL, secreto local individual y el modo v3. No se

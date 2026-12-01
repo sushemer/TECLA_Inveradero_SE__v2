@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "esp_event.h"
+#include "esp_idf_version.h"
 #include "esp_log.h"
 #include "esp_netif.h"
 #include "esp_now.h"
@@ -12,10 +13,12 @@
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 
 #include "modo_operacion.h"
 #include "tecla_protocol.h"
+#include "espnow_tx_gate.h"
 #include "tecla_wire_v3.h"
 #include "ciclo_nodo.h"
 #include "../configuracion/configuracion_sensores.h"
@@ -36,6 +39,7 @@
 #define NODE_V3_RETRY_BACKOFF_MS 250U
 #define NODE_V3_MANAGEMENT_WINDOW_MS 10000U
 #define NODE_V3_MANAGEMENT_RETRY_MS 1500U
+#define NODE_V3_TX_CALLBACK_TIMEOUT_MS 500U
 
 typedef struct {
     uint8_t source_mac[ESP_NOW_ETH_ALEN];
@@ -50,10 +54,96 @@ static uint32_t s_command_ack_seq;
 static uint8_t s_boot_id[16];
 static uint8_t s_gateway_mac[ESP_NOW_ETH_ALEN];
 static QueueHandle_t s_rx_queue;
+static QueueHandle_t s_tx_status_queue;
+static SemaphoreHandle_t s_tx_mutex;
+static tecla_espnow_tx_gate_t s_tx_gate;
 static bool s_radio_ready;
 static bool s_manifest_applied;
 static tecla_wire_v3_manifest_config_t s_manifest_config;
 static tecla_node_command_state_t s_command_state;
+
+static void record_send_callback(esp_now_send_status_t status)
+{
+    if (s_tx_status_queue != NULL)
+        (void)xQueueSend(s_tx_status_queue, &status, 0U);
+}
+
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 5, 0)
+static void send_callback(const esp_now_send_info_t *tx_info,
+                          esp_now_send_status_t status)
+{
+    (void)tx_info;
+    record_send_callback(status);
+}
+#else
+static void send_callback(const uint8_t *mac_addr,
+                          esp_now_send_status_t status)
+{
+    (void)mac_addr;
+    record_send_callback(status);
+}
+#endif
+
+/* Serialize every local transmission until the ESP-NOW MAC callback reports
+ * completion. A timeout deliberately leaves the gate busy: a late callback
+ * must be consumed before another frame can be sent. Application ACKs remain
+ * a separate end-to-end confirmation layer. */
+static esp_err_t send_frame_and_wait(const uint8_t *destination_mac,
+                                     const uint8_t *frame, size_t frame_len)
+{
+    if (destination_mac == NULL || frame == NULL || frame_len == 0U ||
+        frame_len > TECLA_WIRE_V3_MAX_FRAME_SIZE || s_tx_mutex == NULL ||
+        s_tx_status_queue == NULL) return ESP_ERR_INVALID_ARG;
+    if (xSemaphoreTake(s_tx_mutex,
+            pdMS_TO_TICKS(NODE_V3_TX_CALLBACK_TIMEOUT_MS * 2U)) != pdTRUE)
+        return ESP_ERR_TIMEOUT;
+
+    if (tecla_espnow_tx_gate_is_in_flight(&s_tx_gate)) {
+        esp_now_send_status_t previous_status = ESP_NOW_SEND_FAIL;
+        if (xQueueReceive(s_tx_status_queue, &previous_status,
+                pdMS_TO_TICKS(NODE_V3_TX_CALLBACK_TIMEOUT_MS)) != pdTRUE) {
+            xSemaphoreGive(s_tx_mutex);
+            return ESP_ERR_TIMEOUT;
+        }
+        bool previous_succeeded = false;
+        if (!tecla_espnow_tx_gate_complete(&s_tx_gate,
+                previous_status == ESP_NOW_SEND_SUCCESS) ||
+            !tecla_espnow_tx_gate_finish(&s_tx_gate, &previous_succeeded)) {
+            xSemaphoreGive(s_tx_mutex);
+            return ESP_ERR_INVALID_STATE;
+        }
+        ESP_LOGD(TAG, "Callback tardío previo (%s); continúa la trama actual",
+                 previous_succeeded ? "MAC OK" : "MAC falló");
+    } else {
+        esp_now_send_status_t stale_status;
+        while (xQueueReceive(s_tx_status_queue, &stale_status, 0U) == pdTRUE) {}
+    }
+
+    if (!tecla_espnow_tx_gate_begin(&s_tx_gate)) {
+        xSemaphoreGive(s_tx_mutex);
+        return ESP_ERR_INVALID_STATE;
+    }
+    const esp_err_t enqueue_err = esp_now_send(destination_mac, frame, frame_len);
+    if (enqueue_err != ESP_OK) {
+        (void)tecla_espnow_tx_gate_cancel(&s_tx_gate);
+        xSemaphoreGive(s_tx_mutex);
+        return enqueue_err;
+    }
+
+    esp_now_send_status_t status = ESP_NOW_SEND_FAIL;
+    if (xQueueReceive(s_tx_status_queue, &status,
+            pdMS_TO_TICKS(NODE_V3_TX_CALLBACK_TIMEOUT_MS)) != pdTRUE) {
+        xSemaphoreGive(s_tx_mutex);
+        return ESP_ERR_TIMEOUT;
+    }
+    bool succeeded = false;
+    const bool completed = tecla_espnow_tx_gate_complete(&s_tx_gate,
+        status == ESP_NOW_SEND_SUCCESS) &&
+        tecla_espnow_tx_gate_finish(&s_tx_gate, &succeeded);
+    xSemaphoreGive(s_tx_mutex);
+    if (!completed) return ESP_ERR_INVALID_STATE;
+    return succeeded ? ESP_OK : ESP_FAIL;
+}
 
 static void generate_boot_id(uint8_t out[16])
 {
@@ -97,6 +187,10 @@ static esp_err_t initialize_radio(uint32_t firmware_node_id)
     memcpy(s_gateway_mac, configured_gateway_mac, sizeof(s_gateway_mac));
     s_rx_queue = xQueueCreate(NODE_V3_RX_QUEUE_LENGTH, sizeof(node_v3_rx_item_t));
     if (s_rx_queue == NULL) return ESP_ERR_NO_MEM;
+    s_tx_status_queue = xQueueCreate(1U, sizeof(esp_now_send_status_t));
+    s_tx_mutex = xSemaphoreCreateMutex();
+    if (s_tx_status_queue == NULL || s_tx_mutex == NULL) return ESP_ERR_NO_MEM;
+    tecla_espnow_tx_gate_init(&s_tx_gate);
 
     esp_err_t err = esp_netif_init();
     if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) return err;
@@ -112,6 +206,7 @@ static esp_err_t initialize_radio(uint32_t firmware_node_id)
     if ((err = esp_wifi_set_channel(TECLA_ESPNOW_CHANNEL,
                                     WIFI_SECOND_CHAN_NONE)) != ESP_OK) return err;
     if ((err = esp_now_init()) != ESP_OK) return err;
+    if ((err = esp_now_register_send_cb(send_callback)) != ESP_OK) return err;
 
     esp_now_peer_info_t peer = {0};
     memcpy(peer.peer_addr, s_gateway_mac, ESP_NOW_ETH_ALEN);
@@ -178,7 +273,7 @@ static esp_err_t send_capabilities(uint32_t wake_seq)
     if (tecla_wire_v3_encode_typed(&header, &message, frame, sizeof(frame),
                                    &frame_len) != TECLA_WIRE_V3_OK)
         return ESP_ERR_INVALID_ARG;
-    return esp_now_send(s_gateway_mac, frame, frame_len);
+    return send_frame_and_wait(s_gateway_mac, frame, frame_len);
 }
 
 static esp_err_t send_wake_heartbeat(
@@ -232,7 +327,7 @@ static esp_err_t send_management_ack(uint32_t wake_seq,
     if (tecla_wire_v3_encode_typed(&header, &message, frame, sizeof(frame),
                                    &frame_len) != TECLA_WIRE_V3_OK)
         return ESP_ERR_INVALID_ARG;
-    return esp_now_send(s_gateway_mac, frame, frame_len);
+    return send_frame_and_wait(s_gateway_mac, frame, frame_len);
 }
 
 static esp_err_t send_manifest_ack(
@@ -255,7 +350,7 @@ static esp_err_t send_manifest_ack(
     if (tecla_wire_v3_encode_typed(&header, &message, frame, sizeof(frame),
             &frame_len) != TECLA_WIRE_V3_OK)
         return ESP_ERR_INVALID_ARG;
-    return esp_now_send(s_gateway_mac, frame, frame_len);
+    return send_frame_and_wait(s_gateway_mac, frame, frame_len);
 }
 
 static esp_err_t send_command_ack(
@@ -284,7 +379,7 @@ static esp_err_t send_command_ack(
     size_t frame_len = 0U;
     if (tecla_wire_v3_encode_typed(&header, &message, frame, sizeof(frame),
             &frame_len) != TECLA_WIRE_V3_OK) return ESP_ERR_INVALID_ARG;
-    return esp_now_send(s_gateway_mac, frame, frame_len);
+    return send_frame_and_wait(s_gateway_mac, frame, frame_len);
 }
 
 static esp_err_t send_command_terminal(
@@ -501,7 +596,7 @@ esp_err_t tecla_node_wire_v3_radio_rendezvous(
             err = send_wake_heartbeat(configuration, wake_seq,
                                       heartbeat_frame, &heartbeat_len);
             if (err != ESP_OK) return err;
-            err = esp_now_send(s_gateway_mac, heartbeat_frame, heartbeat_len);
+            err = send_frame_and_wait(s_gateway_mac, heartbeat_frame, heartbeat_len);
             if (err != ESP_OK) {
                 ESP_LOGW(TAG, "No se pudo enviar el aviso de despertar (%s)",
                          esp_err_to_name(err));
@@ -741,7 +836,7 @@ esp_err_t tecla_node_wire_v3_radio_send_sample(
     bool acknowledged = false;
     while (!acknowledged) {
         const uint16_t attempt = output.intento_radio_siguiente;
-        err = esp_now_send(s_gateway_mac, cycle.frame_bytes, cycle.frame_len);
+        err = send_frame_and_wait(s_gateway_mac, cycle.frame_bytes, cycle.frame_len);
         if (err != ESP_OK) {
             input = (tecla_ciclo_entrada_t){
                 .evento = TECLA_CICLO_EVENT_TX_CALLBACK_FAILED,
