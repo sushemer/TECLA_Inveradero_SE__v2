@@ -18,4 +18,15 @@ config TECLA_NODE_WIRE_V3_RADIO
 	  from node_config.local.h. Disabled by default until target build and
 	  physical radio interoperability are verified. No CCMP is configured.
 
+config TECLA_NODE_TIMER_DEEP_SLEEP
+	bool "Enter timer deep sleep after each v3 cycle"
+	depends on TECLA_NODE_WIRE_V3_RADIO && !TECLA_NODE_IDENTITY_CONSOLE
+	default y
+	help
+	  After each bounded v3 management/measurement cycle, wake again using
+	  the smaller of the configured sample cadence and management poll cadence.
+	  Battery percentage based cadence is used only when a calibrated percentage
+	  source is connected by the application; this project currently has no such
+	  ADC source. Disable this option for serial commissioning/debugging.
+
 endmenu

@@ -2,7 +2,7 @@
 
 ## Estado observado del firmware activo
 
-El `src/CMakeLists.txt` activo compila `app/app_main.c` y siempre enlaza `comun/operacion/ciclo_nodo.c`. Cuando `CONFIG_TECLA_NODE_WIRE_V3_RADIO=y`, también compila el adaptador ESP-NOW v3. En esa configuración, `app_main` abre un rendezvous, mide una vez si el gateway lo solicita y espera el ACK de aplicación del frame. Con la opción apagada, hace una lectura local y no inicia radio. En ambos casos retorna después de esa ejecución: todavía no programa otro despertar ni entra en deep sleep. `app_main-DESKTOP-BS27THB.c` no es compilado y no sirve como evidencia del comportamiento activo.
+El `src/CMakeLists.txt` activo compila `app/app_main.c` y siempre enlaza `comun/operacion/ciclo_nodo.c`. Cuando `CONFIG_TECLA_NODE_WIRE_V3_RADIO=y`, también compila el adaptador ESP-NOW v3. En esa configuración, `app_main` abre un rendezvous, mide una vez si el gateway lo solicita y espera el ACK de aplicación del frame. Si además está habilitado `CONFIG_TECLA_NODE_TIMER_DEEP_SLEEP`, arma un despertar por temporizador y entra en deep sleep al cerrar el ciclo. Sin v3, hace una lectura local y retorna sin radio ni sueño temporizado. `app_main-DESKTOP-BS27THB.c` no es compilado y no sirve como evidencia del comportamiento activo.
 
 El perfil predeterminado del nodo 2 usa DHT22 por el driver `dht` y VEML7700 por I²C. El VEML7700 se configura para integración de 100 ms y el driver espera 120 ms antes de leer una conversión. El perfil previsto para nodo 4 declara la intención de conectar cuatro SEN0193, pero como el ADS1115 aún no está integrado ahora anuncia cero capacidades y no habilita lecturas de suelo. No existe una lectura ADS1115 utilizable en el ciclo activo.
 
@@ -46,7 +46,7 @@ Los límites son exactos: 50→20 min, 25→40 min y 10→60 min. Porcentaje aus
 
 El firmware activo no contiene adquisición ADC de batería ni un divisor/calibración que produzca ese porcentaje. El campo porcentual no se debe sintetizar desde voltaje sin química y cantidad de celdas, curva bajo carga, divisor, referencia/calibración ADC y comportamiento del regulador. Por ahora, los valores de porcentaje usados por tests son sintéticos y no prueban medición ni autonomía.
 
-El helper independiente `tecla_battery_policy_check()` conserva una segunda puerta de autorización de deep sleep basada en umbral mínimo de mV por intervalo. Por defecto esos umbrales están marcados **no calibrados** y la función niega dormir; seleccionar 60 min por porcentaje bajo no autoriza por sí solo el sueño. Ningún umbral de mV de prueba es un valor de producto.
+El helper independiente `tecla_battery_policy_check()` conserva una validación host-testable de umbral mínimo de mV por intervalo. Por defecto esos umbrales están marcados **no calibrados** y esa función devuelve “no calibrado”; aún no está conectada al lector ADC ni es la puerta del sueño temporizado. Ningún umbral de mV de prueba es un valor de producto.
 
 ### 3. Conexión al ciclo activo
 
@@ -54,7 +54,9 @@ El helper independiente `tecla_battery_policy_check()` conserva una segunda puer
 
 La máquina distingue modo administrativo **del nodo**: mantenimiento e inactivo omiten muestreo productivo y aún pasan por rendezvous. No modela estado de mantenimiento **del sensor** ni su lectura diagnóstica local-only; caché y filtro del gateway siguen pendientes y no deben confundirse con el estado del nodo. Al negar deep sleep, el módulo solicita armar una espera de gestión acotada. El llamador debe proveer un deadline finito y el siguiente rendezvous; el módulo puro no mantiene radio ni temporizadores por sí mismo.
 
-La máquina se incluye en el CMake activo y el adaptador `radio/node_wire_v3_espnow.c` la usa para correlacionar el envío y el ACK cuando v3 está habilitado. `app_main.c` no conecta todavía una secuencia periódica despertar→medir batería→muestrear→radio/ACK→dormir. No hay adquisición ADC de batería ni llamada a `esp_deep_sleep_start()`. La política de porcentaje y la puerta de sueño no controlan el flujo activo; el intervalo configurado no cambia según la batería. No afirmar que el nodo ya ahorra energía mediante deep sleep.
+La máquina se incluye en el CMake activo y el adaptador `radio/node_wire_v3_espnow.c` la usa para correlacionar el envío y el ACK cuando v3 está habilitado. `app_main.c` ahora conecta el cierre del ciclo con despertar temporizado, si están activas las opciones `CONFIG_TECLA_NODE_WIRE_V3_RADIO` y `CONFIG_TECLA_NODE_TIMER_DEEP_SLEEP`. El nodo usa la menor entre el intervalo configurado de lectura y el de consulta de gestión cuando está operativo; en inactivo/mantenimiento conserva solo el rendezvous de gestión. Al despertar por temporizador, la aplicación vuelve a arrancar y recupera identidad, configuración y revisiones guardadas en NVS. La opción es experimental y no demuestra consumo real.
+
+La tabla por porcentaje está integrada en un selector host-testable, pero el flujo activo siempre pasa “porcentaje no disponible” porque aún no hay lectura ADC calibrada. En consecuencia, hoy la cadencia real viene del manifiesto, no de la batería. La puerta mV de `tecla_battery_policy_check()` tampoco está conectada al sueño temporizado. No afirmar que el firmware ya adapte la cadencia al porcentaje ni que se haya medido ahorro.
 
 ### 4. Evidencia y riesgo
 
@@ -64,9 +66,10 @@ Para autorizar deep sleep en hardware aún hacen falta química y número de cel
 
 ## Fases pendientes
 
-1. Integrar la máquina host-testable con driver de radio/protocolo v3, retención del frame y persistencia de identidad/secuencia; sensor-mantenimiento local-only requiere coordinación con caché/UI gateway.
-2. Integrar reloj de rendezvous, expiración de su ventana y temporizadores finitos; deep sleep apaga recepción y no acepta comandos hasta despertar. Sin política calibrada, la máquina deniega sueño y el llamador debe sostener un ciclo de gestión acotado sin dejar la radio activa indefinidamente.
-3. Integrar la lectura de porcentaje solo tras definir hardware/ADC/calibración y verificar mediciones físicas; entonces alimentar la regla de intervalo y mantener la puerta de sueño calibrada aparte.
-4. Implementar driver ADS1115 y calibración por instalación antes de reportar porcentaje de humedad de suelo.
+1. Habilitar el perfil v3 y temporizador solo en un build de prueba; confirmar en banco que la ventana de rendezvous permite recibir instrucción y ACK antes de dormir.
+2. Integrar lectura de porcentaje solo después de confirmar cableado ADC, divisor, rango de batería y calibración; entonces pasar el valor validado a `tecla_node_wake_schedule_compute()` y probar límites cerca de 50/25/10%.
+3. Calibrar umbrales de tensión bajo carga y decidir si se conectan como política que impida muestrear/transmitir cuando la batería esté por debajo del mínimo; el helper actual no controla el temporizador.
+4. Sensor en mantenimiento con caché local-only requiere coordinación con el buffer/página del gateway.
+5. Implementar driver ADS1115 y calibración por instalación antes de reportar porcentaje de humedad de suelo.
 
 No se implementa OTA ni se cambian particiones en esta fase.

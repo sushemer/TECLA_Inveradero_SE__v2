@@ -21,6 +21,10 @@ El lector activo maneja DHT22 y VEML7700 en el perfil nodo 2. DHT22 usa una
 transacción por ciclo y VEML7700 una conversión con integración de 100 ms; no se
 aplica un burst universal. Si `CONFIG_TECLA_NODE_WIRE_V3_RADIO` está habilitado,
 `app_main.c` conecta este lector al rendezvous y al envío ESP-NOW v3 con espera
-de ACK de aplicación. Esa opción está desactivada en la configuración local
-actual. El camino de una sola lectura existe, pero aún no repite el ciclo ni
-entra en deep sleep.
+de ACK de aplicación. Con `CONFIG_TECLA_NODE_TIMER_DEEP_SLEEP`, el ciclo programa
+el siguiente despertar por temporizador y entra en deep sleep; al despertar el
+programa arranca desde cero y recupera identidad/manifiesto de NVS. Esta opción
+depende de radio v3 y está desligada de forma predeterminada porque radio v3 es
+experimental y está desactivado en la configuración local actual. El porcentaje
+de batería aún no se mide: el sueño usa las cadencias del manifiesto. No hay
+validación de consumo ni prueba ESP-IDF/hardware.

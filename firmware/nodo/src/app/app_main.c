@@ -6,6 +6,11 @@
 #include "../configuracion/configuracion_remota.h"
 #include "../storage/configuracion_nvs.h"
 #include "../storage/node_identity_nvs.h"
+#include "../power/wake_schedule.h"
+#if defined(CONFIG_TECLA_NODE_TIMER_DEEP_SLEEP) && CONFIG_TECLA_NODE_TIMER_DEEP_SLEEP
+#include "esp_sleep.h"
+#include "esp_system.h"
+#endif
 #if defined(CONFIG_TECLA_NODE_IDENTITY_CONSOLE) && CONFIG_TECLA_NODE_IDENTITY_CONSOLE
 #include "../storage/node_identity_console.h"
 #endif
@@ -15,6 +20,43 @@
 #endif
 
 static const char *TAG = "nodo";
+
+static void terminar_ciclo_nodo(const tecla_configuracion_nodo_t *configuration)
+{
+    if (configuration == NULL) return;
+#if defined(CONFIG_TECLA_NODE_TIMER_DEEP_SLEEP) && CONFIG_TECLA_NODE_TIMER_DEEP_SLEEP
+    const uint32_t fallback_management_interval =
+        configuration->intervalo_lectura_s >= 60U
+            ? configuration->intervalo_lectura_s : 600U;
+    uint32_t management_interval = fallback_management_interval;
+#if defined(CONFIG_TECLA_NODE_WIRE_V3_RADIO) && CONFIG_TECLA_NODE_WIRE_V3_RADIO
+    management_interval = tecla_node_wire_v3_radio_management_poll_interval_s(
+        fallback_management_interval);
+#endif
+    tecla_node_wake_schedule_t schedule = {0};
+    const tecla_node_wake_schedule_status_t status =
+        tecla_node_wake_schedule_compute(
+            configuration->estado_operativo == TECLA_NODO_OPERATIVO,
+            configuration->intervalo_lectura_s, management_interval,
+            false, 0.0f, &schedule);
+    if (status != TECLA_NODE_WAKE_SCHEDULE_OK) {
+        schedule.next_wake_interval_seconds = 600U;
+        ESP_LOGW(TAG, "Cadencia de sueño inválida (%u); se usará un despertar de gestión en 600 s",
+                 (unsigned)status);
+    }
+    ESP_LOGI(TAG, "Ciclo terminado; próximo despertar en %lu s (muestreo configurado %u s, gestión %lu s; porcentaje de batería no disponible)",
+             (unsigned long)schedule.next_wake_interval_seconds,
+             (unsigned)configuration->intervalo_lectura_s,
+             (unsigned long)management_interval);
+    ESP_ERROR_CHECK(esp_sleep_enable_timer_wakeup(
+        (uint64_t)schedule.next_wake_interval_seconds * UINT64_C(1000000)));
+    esp_deep_sleep_start();
+    ESP_LOGE(TAG, "La entrada a sueño profundo retornó; reiniciando por seguridad");
+    esp_restart();
+#else
+    (void)configuration;
+#endif
+}
 
 void app_main(void)
 {
@@ -62,6 +104,7 @@ void app_main(void)
     if (radio_start_err != ESP_OK) {
         ESP_LOGE(TAG, "ESP-NOW v3 no disponible; no se mide sin instrucción del gateway: %s",
                  esp_err_to_name(radio_start_err));
+        terminar_ciclo_nodo(&configuracion_remota);
         return;
     }
     uint8_t mac_sta[6] = {0U};
@@ -81,10 +124,12 @@ void app_main(void)
     if (rendezvous_err != ESP_OK) {
         ESP_LOGE(TAG, "No hubo respuesta válida del gateway durante la ventana de gestión: %s",
                  esp_err_to_name(rendezvous_err));
+        terminar_ciclo_nodo(&configuracion_remota);
         return;
     }
     if (!sample_requested) {
         ESP_LOGI(TAG, "El gateway confirmó que no toca tomar una lectura en este despertar");
+        terminar_ciclo_nodo(&configuracion_remota);
         return;
     }
 #endif
@@ -118,4 +163,5 @@ void app_main(void)
                  esp_err_to_name(radio_err));
     }
 #endif
+    terminar_ciclo_nodo(&configuracion_remota);
 }
