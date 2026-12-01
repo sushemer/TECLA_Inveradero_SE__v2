@@ -149,7 +149,7 @@ static void test_mean_intermediates_do_not_overflow_for_finite_float_samples(voi
             length, (uint64_t)seq) == TECLA_AVERAGE_OK);
     }
     tecla_gateway_reading_average_t averages[1];
-    assert(snapshot(&cache, 3U, averages, 1U) == 1U);
+    assert(snapshot(&cache, 5U, averages, 1U) == 1U);
     assert(averages[0].ready && averages[0].sample_count == 5U);
     assert(isfinite(averages[0].average) && averages[0].average == FLT_MAX);
 }
@@ -280,7 +280,7 @@ static void test_latest_five_eviction_for_all_supported_series(void)
     uint8_t frame[TECLA_WIRE_V3_MAX_FRAME_SIZE];
     uint32_t sequences[10] = {0};
     uint64_t now_us = 0U;
-    for (uint8_t sample = 0U; sample < TECLA_GATEWAY_AVERAGE_MAX_PER_SERIES; ++sample) {
+    for (uint8_t sample = 0U; sample < TECLA_GATEWAY_AVERAGE_MAX_PER_SERIES + 2U; ++sample) {
         for (uint32_t node = 1U; node <= 10U; ++node) {
             for (uint8_t slot = 1U; slot <= 8U; ++slot) {
                 const uint8_t metrics[] = {1U, 2U, 7U};
@@ -297,12 +297,12 @@ static void test_latest_five_eviction_for_all_supported_series(void)
     }
     assert(cache.sample_count == 1200U);
     assert(cache.sample_count <= TECLA_GATEWAY_AVERAGE_SAMPLE_CAPACITY);
-    assert(cache.evicted_samples == 2640U);
+    assert(cache.evicted_samples == 2U * 240U); /* two evictions for each of 240 series */
     tecla_gateway_reading_average_t averages[TECLA_GATEWAY_AVERAGE_MAX_SERIES];
     assert(snapshot(&cache, now_us, averages, TECLA_GATEWAY_AVERAGE_MAX_SERIES) == 240U);
     for (uint16_t i = 0U; i < 240U; ++i) {
         assert(averages[i].ready && averages[i].sample_count == 5U);
-        assert(fabsf(averages[i].average - 13.0f) < 0.001f);
+        assert(fabsf(averages[i].average - 4.0f) < 0.001f);
     }
 }
 
