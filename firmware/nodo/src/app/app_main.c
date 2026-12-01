@@ -11,6 +11,7 @@
 #endif
 #if defined(CONFIG_TECLA_NODE_WIRE_V3_RADIO) && CONFIG_TECLA_NODE_WIRE_V3_RADIO
 #include "../radio/node_wire_v3_espnow.h"
+#include "esp_wifi.h"
 #endif
 
 static const char *TAG = "nodo";
@@ -63,6 +64,16 @@ void app_main(void)
                  esp_err_to_name(radio_start_err));
         return;
     }
+    uint8_t mac_sta[6] = {0U};
+    const esp_err_t mac_err = esp_wifi_get_mac(WIFI_IF_STA, mac_sta);
+    if (mac_err == ESP_OK) {
+        ESP_LOGI(TAG, "MAC STA para registro de transporte: %02X:%02X:%02X:%02X:%02X:%02X",
+                 (unsigned)mac_sta[0], (unsigned)mac_sta[1], (unsigned)mac_sta[2],
+                 (unsigned)mac_sta[3], (unsigned)mac_sta[4], (unsigned)mac_sta[5]);
+    } else {
+        ESP_LOGW(TAG, "No se pudo leer la MAC STA del nodo (%s)",
+                 esp_err_to_name(mac_err));
+    }
     bool sample_requested = false;
     uint32_t wake_seq = 0U;
     const esp_err_t rendezvous_err = tecla_node_wire_v3_radio_rendezvous(
@@ -94,7 +105,7 @@ void app_main(void)
              configuracion.modo,
              configuracion.recibir_telemetria_de_otros_nodos ? "sí" : "no");
 
-    ESP_ERROR_CHECK(tecla_inicializar_sensores());
+    ESP_ERROR_CHECK(tecla_inicializar_sensores_config(&configuracion_remota));
 
     tecla_resultado_sensores_t resultado = {0};
     ESP_ERROR_CHECK(tecla_leer_sensores(&resultado, &configuracion_remota));

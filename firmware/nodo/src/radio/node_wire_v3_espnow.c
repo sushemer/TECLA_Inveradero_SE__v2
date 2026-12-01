@@ -18,6 +18,8 @@
 #include "tecla_wire_v3.h"
 #include "ciclo_nodo.h"
 #include "../configuracion/configuracion_sensores.h"
+#include "../configuracion/manifest_config_state.h"
+#include "../storage/manifest_config_nvs.h"
 
 #if __has_include("node_config.local.h")
 #include "node_config.local.h"
@@ -44,6 +46,8 @@ static uint8_t s_boot_id[16];
 static uint8_t s_gateway_mac[ESP_NOW_ETH_ALEN];
 static QueueHandle_t s_rx_queue;
 static bool s_radio_ready;
+static bool s_manifest_applied;
+static tecla_wire_v3_manifest_config_t s_manifest_config;
 
 static void generate_boot_id(uint8_t out[16])
 {
@@ -125,7 +129,9 @@ esp_err_t tecla_node_wire_v3_radio_start(uint32_t firmware_node_id)
 
 static uint8_t mode_to_wire(uint8_t mode)
 {
-    return mode == TECLA_NODO_EN_MANTENIMIENTO ? 3U : 1U;
+    if (mode == TECLA_NODO_INACTIVO) return 2U;
+    if (mode == TECLA_NODO_EN_MANTENIMIENTO) return 3U;
+    return 1U;
 }
 
 static void fill_capabilities(tecla_wire_v3_capabilities_t *capabilities)
@@ -185,25 +191,15 @@ static esp_err_t send_wake_heartbeat(
     message.heartbeat.command_config_revision_applied = 0U;
     message.heartbeat.effective_mode = mode_to_wire(configuration->estado_operativo);
     message.heartbeat.last_command_present = false;
-    /* Until manifest persistence is integrated, both hashes stay zero. */
+    if (s_manifest_applied) {
+        memcpy(message.heartbeat.manifest_revision_applied,
+            s_manifest_config.manifest_revision, 32U);
+        memcpy(message.heartbeat.assignment_revision_applied,
+            s_manifest_config.assignment_revision, 32U);
+    }
     return tecla_wire_v3_encode_typed(&header, &message, frame,
         TECLA_WIRE_V3_MAX_FRAME_SIZE, frame_len) == TECLA_WIRE_V3_OK
         ? ESP_OK : ESP_ERR_INVALID_ARG;
-}
-
-static bool receive_management_response(
-    const uint8_t *frame, size_t frame_len, uint32_t wake_seq,
-    tecla_wire_v3_management_response_t *response)
-{
-    if (frame == NULL || response == NULL) return false;
-    tecla_wire_v3_header_t header;
-    tecla_wire_v3_message_t message;
-    if (tecla_wire_v3_decode_typed(frame, frame_len, &header, &message) != TECLA_WIRE_V3_OK ||
-        header.type != TECLA_WIRE_V3_MANAGEMENT_RESPONSE ||
-        header.firmware_node_id != s_firmware_node_id || header.seq != wake_seq ||
-        memcmp(header.boot_id, s_boot_id, sizeof(s_boot_id)) != 0) return false;
-    *response = message.management_response;
-    return true;
 }
 
 static esp_err_t send_management_ack(uint32_t wake_seq,
@@ -228,14 +224,85 @@ static esp_err_t send_management_ack(uint32_t wake_seq,
     return esp_now_send(s_gateway_mac, frame, frame_len);
 }
 
+static esp_err_t send_manifest_ack(
+    const tecla_wire_v3_header_t *received_header,
+    const tecla_wire_v3_manifest_config_t *configuration,
+    uint8_t stage, uint8_t reason)
+{
+    if (received_header == NULL || configuration == NULL) return ESP_ERR_INVALID_ARG;
+    tecla_wire_v3_header_t header = *received_header;
+    header.type = TECLA_WIRE_V3_MANIFEST_ACK;
+    tecla_wire_v3_message_t message = {0};
+    memcpy(message.manifest_ack.manifest_revision,
+        configuration->manifest_revision, 32U);
+    memcpy(message.manifest_ack.assignment_revision,
+        configuration->assignment_revision, 32U);
+    message.manifest_ack.stage = stage;
+    message.manifest_ack.reason = reason;
+    uint8_t frame[TECLA_WIRE_V3_MAX_FRAME_SIZE];
+    size_t frame_len = 0U;
+    if (tecla_wire_v3_encode_typed(&header, &message, frame, sizeof(frame),
+            &frame_len) != TECLA_WIRE_V3_OK)
+        return ESP_ERR_INVALID_ARG;
+    return esp_now_send(s_gateway_mac, frame, frame_len);
+}
+
+static tecla_node_manifest_status_t aplicar_config_manifest(
+    const tecla_wire_v3_manifest_config_t *incoming,
+    tecla_configuracion_nodo_t *runtime_configuration)
+{
+    tecla_wire_v3_capabilities_t capabilities = {0};
+    fill_capabilities(&capabilities);
+    const tecla_node_manifest_status_t status =
+        tecla_node_manifest_validate(incoming, &capabilities);
+    if (status != TECLA_NODE_MANIFEST_OK) return status;
+    tecla_configuracion_nodo_t next_runtime = *runtime_configuration;
+    const tecla_node_manifest_status_t apply_status =
+        tecla_node_manifest_apply_runtime(incoming, &capabilities, &next_runtime);
+    if (apply_status != TECLA_NODE_MANIFEST_OK) return apply_status;
+    /* The gateway may repeat MANIFEST_CONFIG after a lost radio ACK. Do not
+     * rewrite flash when the already validated snapshot is semantically equal. */
+    if (!s_manifest_applied ||
+        !tecla_node_manifest_config_equal(&s_manifest_config, incoming)) {
+        const esp_err_t saved = tecla_node_manifest_nvs_save(
+            s_firmware_node_id, incoming, &capabilities);
+        if (saved != ESP_OK) return TECLA_NODE_MANIFEST_INVALID_CONFIG;
+    }
+    *runtime_configuration = next_runtime;
+    s_manifest_config = *incoming;
+    s_manifest_applied = true;
+    return TECLA_NODE_MANIFEST_OK;
+}
+
 esp_err_t tecla_node_wire_v3_radio_rendezvous(
-    const tecla_configuracion_nodo_t *configuration,
+    tecla_configuracion_nodo_t *configuration,
     bool *sample_requested,
     uint32_t *wake_seq_out)
 {
     if (!s_radio_ready || configuration == NULL || sample_requested == NULL ||
         wake_seq_out == NULL) return ESP_ERR_INVALID_ARG;
     *sample_requested = false;
+
+    tecla_wire_v3_capabilities_t compiled_capabilities = {0};
+    fill_capabilities(&compiled_capabilities);
+    bool stored_manifest_found = false;
+    const esp_err_t manifest_load = tecla_node_manifest_nvs_load(
+        s_firmware_node_id, &compiled_capabilities, &s_manifest_config,
+        &stored_manifest_found);
+    s_manifest_applied = manifest_load == ESP_OK && stored_manifest_found;
+    if (s_manifest_applied) {
+        const tecla_node_manifest_status_t apply_status =
+            tecla_node_manifest_apply_runtime(&s_manifest_config,
+                &compiled_capabilities, configuration);
+        if (apply_status != TECLA_NODE_MANIFEST_OK) {
+            ESP_LOGW(TAG, "Manifiesto local incompatible (%s); se solicitará uno nuevo",
+                     tecla_node_manifest_status_name(apply_status));
+            s_manifest_applied = false;
+        }
+    } else if (manifest_load != ESP_OK) {
+        ESP_LOGW(TAG, "No se recuperó manifiesto local (%s); se solicita sincronización segura",
+                 esp_err_to_name(manifest_load));
+    }
     if (s_management_seq >= UINT32_MAX - 2U) {
         /* Rotate the radio session before sequence wrap; do not reuse a seq in
          * the same boot namespace. */
@@ -252,10 +319,7 @@ esp_err_t tecla_node_wire_v3_radio_rendezvous(
     }
     uint8_t heartbeat_frame[TECLA_WIRE_V3_MAX_FRAME_SIZE];
     size_t heartbeat_len = 0U;
-    esp_err_t err = send_wake_heartbeat(configuration, wake_seq,
-                                        heartbeat_frame, &heartbeat_len);
-    if (err != ESP_OK) return err;
-
+    esp_err_t err = ESP_OK;
     const int64_t deadline_us = esp_timer_get_time() +
         (int64_t)NODE_V3_MANAGEMENT_WINDOW_MS * 1000;
     int64_t next_retry_us = 0;
@@ -264,6 +328,9 @@ esp_err_t tecla_node_wire_v3_radio_rendezvous(
         const int64_t now_us = esp_timer_get_time();
         if (now_us >= deadline_us) return ESP_ERR_TIMEOUT;
         if (!heartbeat_sent || now_us >= next_retry_us) {
+            err = send_wake_heartbeat(configuration, wake_seq,
+                                      heartbeat_frame, &heartbeat_len);
+            if (err != ESP_OK) return err;
             err = esp_now_send(s_gateway_mac, heartbeat_frame, heartbeat_len);
             if (err != ESP_OK) {
                 ESP_LOGW(TAG, "No se pudo enviar el aviso de despertar (%s)",
@@ -281,17 +348,52 @@ esp_err_t tecla_node_wire_v3_radio_rendezvous(
         if (xQueueReceive(s_rx_queue, &item, pdMS_TO_TICKS(wait_ms)) != pdTRUE)
             continue;
         if (memcmp(item.source_mac, s_gateway_mac, ESP_NOW_ETH_ALEN) != 0) continue;
+        tecla_wire_v3_header_t incoming_header;
+        tecla_wire_v3_message_t incoming_message;
+        if (tecla_wire_v3_decode_typed(item.frame, item.frame_len,
+                &incoming_header, &incoming_message) != TECLA_WIRE_V3_OK ||
+            incoming_header.firmware_node_id != s_firmware_node_id ||
+            incoming_header.seq != wake_seq ||
+            memcmp(incoming_header.boot_id, s_boot_id, sizeof(s_boot_id)) != 0)
+            continue;
+        if (incoming_header.type == TECLA_WIRE_V3_MANIFEST_CONFIG) {
+            const tecla_node_manifest_status_t apply_status = aplicar_config_manifest(
+                &incoming_message.manifest_config, configuration);
+            const uint8_t stage = apply_status == TECLA_NODE_MANIFEST_OK ? 1U : 2U;
+            const uint8_t reason = apply_status == TECLA_NODE_MANIFEST_OK ? 0U : 1U;
+            const esp_err_t ack_err = send_manifest_ack(&incoming_header,
+                &incoming_message.manifest_config, stage, reason);
+            ESP_LOGI(TAG, "MANIFEST_CONFIG %s (%s), seq %lu; la siguiente trama anunciará los hashes aplicados",
+                apply_status == TECLA_NODE_MANIFEST_OK ? "aplicado" : "rechazado",
+                tecla_node_manifest_status_name(apply_status), (unsigned long)wake_seq);
+            if (ack_err != ESP_OK)
+                ESP_LOGW(TAG, "No se pudo enviar MANIFEST_ACK (%s); se reintentará al repetir heartbeat",
+                         esp_err_to_name(ack_err));
+            continue;
+        }
         tecla_wire_v3_management_response_t response = {0};
-        if (!receive_management_response(item.frame, item.frame_len,
-                                         wake_seq, &response)) continue;
+        if (incoming_header.type != TECLA_WIRE_V3_MANAGEMENT_RESPONSE)
+            continue;
+        response = incoming_message.management_response;
 
-        const bool node_can_sample = configuration->estado_operativo == TECLA_NODO_OPERATIVO;
+        const bool node_can_sample = s_manifest_applied &&
+            configuration->estado_operativo == TECLA_NODO_OPERATIVO &&
+            configuration->mascara_sensores_habilitados != 0U;
         const bool accepted = response.action == TECLA_WIRE_V3_SAMPLE_SKIP || node_can_sample;
         const uint8_t ack_stage = accepted
             ? TECLA_WIRE_V3_MANAGEMENT_ACK_RECEIVED
             : TECLA_WIRE_V3_MANAGEMENT_ACK_REJECTED;
-        const uint8_t reason = accepted ? TECLA_WIRE_V3_REASON_NONE
-            : TECLA_WIRE_V3_REASON_INVALID_NODE_MODE;
+        uint8_t reason = TECLA_WIRE_V3_REASON_NONE;
+        if (!accepted) {
+            if (configuration->estado_operativo == TECLA_NODO_INACTIVO)
+                reason = TECLA_WIRE_V3_REASON_NODE_INACTIVE;
+            else if (configuration->estado_operativo == TECLA_NODO_EN_MANTENIMIENTO)
+                reason = TECLA_WIRE_V3_REASON_NODE_MAINTENANCE;
+            else if (configuration->mascara_sensores_habilitados == 0U)
+                reason = TECLA_WIRE_V3_REASON_NO_ENABLED_SENSORS;
+            else
+                reason = TECLA_WIRE_V3_REASON_INVALID_NODE_MODE;
+        }
         const esp_err_t ack_err = send_management_ack(wake_seq, &response,
                                                        ack_stage, reason);
         if (ack_err != ESP_OK) {
@@ -336,7 +438,8 @@ static esp_err_t encode_sample(const tecla_configuracion_nodo_t *configuration,
         frame_len == NULL || sample->cantidad > TECLA_MAX_LECTURAS) {
         return ESP_ERR_INVALID_ARG;
     }
-    if (configuration->estado_operativo != TECLA_NODO_OPERATIVO) {
+    if (configuration->estado_operativo != TECLA_NODO_OPERATIVO ||
+        configuration->mascara_sensores_habilitados == 0U) {
         return ESP_ERR_INVALID_STATE;
     }
     tecla_wire_v3_header_t header = {
@@ -354,7 +457,10 @@ static esp_err_t encode_sample(const tecla_configuracion_nodo_t *configuration,
     telemetry->sample_uptime_ms = (uint64_t)esp_timer_get_time() / 1000U;
     telemetry->time_quality = 0U;
     telemetry->battery_percent = UINT8_MAX;
-    /* Manifest hashes remain zero until the authenticated manifest bridge exists. */
+    if (!s_manifest_applied) return ESP_ERR_INVALID_STATE;
+    memcpy(telemetry->manifest_revision, s_manifest_config.manifest_revision, 32U);
+    memcpy(telemetry->assignment_revision,
+        s_manifest_config.assignment_revision, 32U);
     bool degraded = false;
     for (size_t i = 0U; i < sample->cantidad; ++i) {
         const tecla_lectura_t *reading = &sample->lecturas[i];
@@ -411,7 +517,7 @@ esp_err_t tecla_node_wire_v3_radio_send_sample(
     const tecla_resultado_sensores_t *sample,
     uint32_t wake_seq)
 {
-    if (!s_radio_ready || wake_seq == 0U || wake_seq == UINT32_MAX)
+    if (!s_radio_ready || !s_manifest_applied || wake_seq == 0U || wake_seq == UINT32_MAX)
         return ESP_ERR_INVALID_STATE;
     const uint32_t seq = wake_seq;
     uint8_t frame[TECLA_WIRE_V3_MAX_FRAME_SIZE];

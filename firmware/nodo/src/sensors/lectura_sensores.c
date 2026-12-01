@@ -31,8 +31,25 @@ static void agregar_lectura(tecla_resultado_sensores_t *resultado,
 
 esp_err_t tecla_inicializar_sensores(void)
 {
+    const tecla_configuracion_nodo_t all_available = {
+        .mascara_sensores_habilitados = TECLA_MASCARA_SENSORES_DISPONIBLES,
+        .estado_operativo = TECLA_NODO_OPERATIVO,
+    };
+    return tecla_inicializar_sensores_config(&all_available);
+}
+
+esp_err_t tecla_inicializar_sensores_config(
+    const tecla_configuracion_nodo_t *configuracion)
+{
+    if (configuracion == NULL) return ESP_ERR_INVALID_ARG;
 #if TECLA_PROFILE_HAS_VEML7700
-    s_estado_luz = tecla_veml7700_iniciar();
+    if ((configuracion->mascara_sensores_habilitados &
+         TECLA_MASCARA_SENSOR(TECLA_ID_SENSOR_LUZ)) != 0U &&
+        configuracion->estado_operativo == TECLA_NODO_OPERATIVO) {
+        s_estado_luz = tecla_veml7700_iniciar();
+    } else {
+        s_estado_luz = ESP_ERR_INVALID_STATE;
+    }
 #endif
     return ESP_OK;
 }
@@ -43,7 +60,7 @@ esp_err_t tecla_leer_sensores(
 {
     if (resultado == NULL || configuracion == NULL) return ESP_ERR_INVALID_ARG;
     resultado->cantidad = 0U;
-    if (configuracion->estado_operativo == TECLA_NODO_EN_MANTENIMIENTO) {
+    if (configuracion->estado_operativo != TECLA_NODO_OPERATIVO) {
         return ESP_OK;
     }
 

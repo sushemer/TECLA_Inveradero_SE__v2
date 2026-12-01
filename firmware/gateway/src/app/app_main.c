@@ -34,6 +34,7 @@
 #include "gateway_registry.h"
 #include "gateway_registry_nvs.h"
 #include "telemetry_bridge.h"
+#include "manifest_config_builder.h"
 #endif
 
 #if __has_include("gateway_config.local.h")
@@ -123,6 +124,15 @@ static tecla_gateway_local_manifest_node_t gateway_manifest_local_nodes_staging[
 static tecla_gateway_telemetry_manifest_t gateway_telemetry_manifest_history[GATEWAY_MANIFEST_HISTORY_SLOTS];
 static tecla_gateway_telemetry_manifest_t gateway_telemetry_manifest_staging;
 static int gateway_telemetry_current_manifest_slot = -1;
+typedef struct {
+    bool valid;
+    uint32_t firmware_node_id;
+    uint8_t boot_id[16];
+    uint32_t seq;
+    uint8_t manifest_revision[32];
+    uint8_t assignment_revision[32];
+} gateway_pending_manifest_ack_t;
+static gateway_pending_manifest_ack_t gateway_pending_manifest_acks[TECLA_GATEWAY_REGISTRY_MAX_NODES];
 #endif
 
 typedef struct {
@@ -696,6 +706,107 @@ static void registrar_rssi_v3(const gateway_v3_rx_item_t *item,
     xSemaphoreGive(rssi_mutex);
 }
 
+/* Caller holds gateway_v3_mutex so node settings and API hashes come from one
+ * manifest snapshot. Unknown sensor mappings are not enabled at the node. */
+static bool construir_config_manifest_v3(
+    uint32_t firmware_node_id, tecla_wire_v3_manifest_config_t *configuration_out)
+{
+    if (configuration_out == NULL || gateway_telemetry_current_manifest_slot < 0 ||
+        gateway_telemetry_current_manifest_slot >= (int)GATEWAY_MANIFEST_HISTORY_SLOTS)
+        return false;
+    const tecla_gateway_telemetry_manifest_t *manifest =
+        &gateway_telemetry_manifest_history[gateway_telemetry_current_manifest_slot];
+    if (!manifest->valid) return false;
+    const tecla_gateway_local_manifest_node_t *local_node = NULL;
+    for (uint8_t i = 0U; i < TECLA_GATEWAY_REGISTRY_MAX_NODES; ++i) {
+        if (gateway_manifest_local_nodes[i].firmware_node_id == firmware_node_id) {
+            local_node = &gateway_manifest_local_nodes[i];
+            break;
+        }
+    }
+    if (local_node == NULL ||
+        local_node->sensor_count > TECLA_LOCAL_SERVER_MAX_ASSIGNED_SENSORS)
+        return false;
+
+    tecla_gateway_manifest_node_view_t node = {0};
+    node.sample_interval_seconds = local_node->sample_interval_seconds;
+    node.management_poll_interval_seconds =
+        local_node->management_poll_interval_seconds;
+    node.administrative_state = map_administrative_state(
+        local_node->administrative_state, false);
+    node.slot_count = local_node->sensor_count;
+    for (uint8_t i = 0U; i < local_node->sensor_count; ++i) {
+        node.slots[i].slot_code = local_node->sensors[i].wire_slot_code;
+        node.slots[i].administrative_state = map_administrative_state(
+            local_node->sensors[i].administrative_state, true);
+    }
+    return tecla_gateway_manifest_config_build(&node,
+        manifest->manifest_revision, manifest->assignment_revision,
+        configuration_out) == TECLA_GATEWAY_MANIFEST_CONFIG_OK;
+}
+
+static bool enviar_config_manifest_v3(
+    const gateway_v3_rx_item_t *item,
+    const tecla_wire_v3_header_t *heartbeat_header,
+    const tecla_wire_v3_manifest_config_t *configuration)
+{
+    if (item == NULL || heartbeat_header == NULL || configuration == NULL)
+        return false;
+    tecla_wire_v3_header_t header = *heartbeat_header;
+    header.type = TECLA_WIRE_V3_MANIFEST_CONFIG;
+    tecla_wire_v3_message_t message = {0};
+    message.manifest_config = *configuration;
+    uint8_t frame[TECLA_WIRE_V3_MAX_FRAME_SIZE];
+    size_t frame_len = 0U;
+    if (tecla_wire_v3_encode_typed(&header, &message, frame, sizeof(frame),
+            &frame_len) != TECLA_WIRE_V3_OK)
+        return false;
+    if (esp_now_send(item->source_mac, frame, frame_len) != ESP_OK) return false;
+
+    for (uint8_t i = 0U; i < gateway_v3_dispatch.binding_count; ++i) {
+        const tecla_wire_v3_binding_t *binding = &gateway_v3_dispatch.bindings[i];
+        if (binding->firmware_node_id != heartbeat_header->firmware_node_id ||
+            memcmp(binding->mac, item->source_mac, ESP_NOW_ETH_ALEN) != 0) continue;
+        gateway_pending_manifest_ack_t *pending = &gateway_pending_manifest_acks[i];
+        pending->valid = true;
+        pending->firmware_node_id = heartbeat_header->firmware_node_id;
+        memcpy(pending->boot_id, heartbeat_header->boot_id, sizeof(pending->boot_id));
+        pending->seq = heartbeat_header->seq;
+        memcpy(pending->manifest_revision, configuration->manifest_revision, 32U);
+        memcpy(pending->assignment_revision, configuration->assignment_revision, 32U);
+        return true;
+    }
+    return false;
+}
+
+static bool aceptar_ack_manifest_v3(
+    const gateway_v3_rx_item_t *item,
+    const tecla_wire_v3_header_t *header,
+    const tecla_wire_v3_manifest_ack_t *ack)
+{
+    if (item == NULL || header == NULL || ack == NULL || gateway_v3_mutex == NULL ||
+        xSemaphoreTake(gateway_v3_mutex, pdMS_TO_TICKS(250)) != pdTRUE)
+        return false;
+    bool accepted = false;
+    for (uint8_t i = 0U; i < gateway_v3_dispatch.binding_count; ++i) {
+        const tecla_wire_v3_binding_t *binding = &gateway_v3_dispatch.bindings[i];
+        gateway_pending_manifest_ack_t *pending = &gateway_pending_manifest_acks[i];
+        if (!pending->valid || binding->firmware_node_id != header->firmware_node_id ||
+            pending->firmware_node_id != header->firmware_node_id ||
+            memcmp(binding->mac, item->source_mac, ESP_NOW_ETH_ALEN) != 0 ||
+            memcmp(pending->boot_id, header->boot_id, sizeof(pending->boot_id)) != 0 ||
+            pending->seq != header->seq ||
+            memcmp(pending->manifest_revision, ack->manifest_revision, 32U) != 0 ||
+            memcmp(pending->assignment_revision, ack->assignment_revision, 32U) != 0)
+            continue;
+        accepted = true;
+        if (ack->stage == 1U && ack->reason == 0U) pending->valid = false;
+        break;
+    }
+    xSemaphoreGive(gateway_v3_mutex);
+    return accepted;
+}
+
 static bool average_manifest_filter(void *context, uint32_t firmware_node_id,
                                     uint8_t slot_code, uint8_t measurement_code)
 {
@@ -776,19 +887,67 @@ static void procesar_v3_gateway(void *arg)
                     (unsigned long)typed_header.firmware_node_id);
             }
         } else if (received.header.type == TECLA_WIRE_V3_HEARTBEAT) {
-            const uint8_t decision_reason =
+            uint8_t decision_reason =
                 tecla_gateway_local_server_sample_decision_reason(
                 typed_header.firmware_node_id, typed_message.heartbeat.effective_mode,
                 item.captured_monotonic_us);
             uint8_t response_action = 0U;
             uint8_t response_reason = 0U;
+            bool manifest_ready = false;
+            bool manifest_matches = false;
+            bool config_sent = false;
+            bool heartbeat_authorized = false;
+            tecla_wire_v3_manifest_config_t manifest_config = {0};
             if (gateway_v3_mutex != NULL &&
                 xSemaphoreTake(gateway_v3_mutex, portMAX_DELAY) == pdTRUE) {
-                result = tecla_wire_v3_gateway_dispatch_management(
-                    &gateway_v3_dispatch, item.source_mac, item.frame,
-                    item.frame_len, decision_reason, &response_action,
-                    &response_reason, enviar_ack_v3, NULL);
+                heartbeat_authorized = tecla_wire_v3_gateway_is_bound(
+                    &gateway_v3_dispatch, typed_header.firmware_node_id,
+                    item.source_mac);
+                if (heartbeat_authorized) {
+                    manifest_ready = construir_config_manifest_v3(
+                        typed_header.firmware_node_id, &manifest_config);
+                }
+                if (manifest_ready) {
+                    if (manifest_config.effective_mode == 2U) {
+                        decision_reason = TECLA_WIRE_V3_REASON_NODE_INACTIVE;
+                    } else if (manifest_config.effective_mode == 3U) {
+                        decision_reason = TECLA_WIRE_V3_REASON_NODE_MAINTENANCE;
+                    } else if (!tecla_gateway_manifest_config_has_enabled_slots(
+                                   &manifest_config)) {
+                        decision_reason = TECLA_WIRE_V3_REASON_NO_ENABLED_SENSORS;
+                    }
+                    manifest_matches =
+                        memcmp(typed_message.heartbeat.manifest_revision_applied,
+                            manifest_config.manifest_revision, 32U) == 0 &&
+                        memcmp(typed_message.heartbeat.assignment_revision_applied,
+                            manifest_config.assignment_revision, 32U) == 0;
+                    if (!manifest_matches) {
+                        config_sent = enviar_config_manifest_v3(&item, &typed_header,
+                                                                &manifest_config);
+                    } else {
+                        result = tecla_wire_v3_gateway_dispatch_management(
+                            &gateway_v3_dispatch, item.source_mac, item.frame,
+                            item.frame_len, decision_reason, &response_action,
+                            &response_reason, enviar_ack_v3, NULL);
+                    }
+                }
                 xSemaphoreGive(gateway_v3_mutex);
+            }
+            if (!heartbeat_authorized) {
+                ESP_LOGW(TAG, "Heartbeat v3 no autorizado para ID %lu y MAC de origen; no se envía configuración",
+                         (unsigned long)typed_header.firmware_node_id);
+                continue;
+            }
+            if (!manifest_ready) {
+                ESP_LOGW(TAG, "Nodo %lu despierto, pero no hay manifiesto válido para sincronizarlo; no se solicita medición",
+                         (unsigned long)typed_header.firmware_node_id);
+                continue;
+            }
+            if (!manifest_matches) {
+                ESP_LOGI(TAG, "Nodo %lu: manifiesto desactualizado; configuración %s, medición aplazada hasta ACK y heartbeat actualizado",
+                    (unsigned long)typed_header.firmware_node_id,
+                    config_sent ? "enviada" : "pendiente de reintento");
+                continue;
             }
             if (result == TECLA_WIRE_V3_DISPATCH_ACCEPTED ||
                 result == TECLA_WIRE_V3_DISPATCH_DUPLICATE) {
@@ -811,6 +970,17 @@ static void procesar_v3_gateway(void *arg)
                     typed_header.firmware_node_id, typed_header.boot_id,
                     typed_header.seq, response_action, response_reason, false,
                     item.captured_monotonic_us);
+            }
+        } else if (received.header.type == TECLA_WIRE_V3_MANIFEST_ACK) {
+            if (aceptar_ack_manifest_v3(&item, &typed_header,
+                    &typed_message.manifest_ack)) {
+                registrar_rssi_v3(&item, typed_header.firmware_node_id);
+                ESP_LOGI(TAG, "Nodo %lu confirmó etapa %u del manifiesto (seq %lu)",
+                    (unsigned long)typed_header.firmware_node_id,
+                    (unsigned)typed_message.manifest_ack.stage,
+                    (unsigned long)typed_header.seq);
+            } else {
+                ESP_LOGW(TAG, "ACK de manifiesto no correlacionado; ignorado");
             }
         } else if (received.header.type == TECLA_WIRE_V3_MANAGEMENT_ACK) {
             tecla_wire_v3_header_t ack_header;

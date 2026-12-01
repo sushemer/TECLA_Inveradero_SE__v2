@@ -121,6 +121,15 @@ tecla_wire_v3_dispatch_status_t tecla_wire_v3_gateway_dispatch_set_bindings(
     return TECLA_WIRE_V3_DISPATCH_ACCEPTED;
 }
 
+bool tecla_wire_v3_gateway_is_bound(
+    const tecla_wire_v3_gateway_dispatch_t *gateway,
+    uint32_t firmware_node_id,
+    const uint8_t source_mac[TECLA_WIRE_V3_MAC_BYTES])
+{
+    return gateway != NULL && firmware_node_id != 0U && source_mac != NULL &&
+        binding_matches(gateway, firmware_node_id, source_mac);
+}
+
 tecla_wire_v3_dispatch_status_t tecla_wire_v3_gateway_observe_capabilities(
     const tecla_wire_v3_gateway_dispatch_t *gateway,
     const uint8_t source_mac[TECLA_WIRE_V3_MAC_BYTES],
@@ -161,7 +170,8 @@ tecla_wire_v3_dispatch_status_t tecla_wire_v3_gateway_dispatch_management(
          decision_reason != TECLA_WIRE_V3_REASON_SAMPLE_NOT_DUE &&
          decision_reason != TECLA_WIRE_V3_REASON_NODE_INACTIVE &&
          decision_reason != TECLA_WIRE_V3_REASON_NODE_MAINTENANCE &&
-         decision_reason != TECLA_WIRE_V3_REASON_INVALID_NODE_MODE))
+         decision_reason != TECLA_WIRE_V3_REASON_INVALID_NODE_MODE &&
+         decision_reason != TECLA_WIRE_V3_REASON_NO_ENABLED_SENSORS))
         return TECLA_WIRE_V3_DISPATCH_INVALID_ARGUMENT;
     tecla_wire_v3_header_t header;
     tecla_wire_v3_message_t message;

@@ -336,6 +336,8 @@ static const char *management_reason_name(uint8_t reason)
     case TECLA_WIRE_V3_REASON_NODE_MAINTENANCE: return "Nodo en mantenimiento";
     case TECLA_WIRE_V3_REASON_UNSUPPORTED_ACTION: return "Instrucción no compatible";
     case TECLA_WIRE_V3_REASON_INVALID_NODE_MODE: return "Modo del nodo no compatible";
+    case TECLA_WIRE_V3_REASON_NO_ENABLED_SENSORS:
+        return "No hay sensores activos para medir";
     case TECLA_WIRE_V3_REASON_CACHE_FULL:
         return "La cola temporal está llena; la lectura no quedó guardada para envío central";
     default: return "Motivo no reconocido";

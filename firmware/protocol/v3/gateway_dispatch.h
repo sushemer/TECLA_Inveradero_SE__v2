@@ -91,6 +91,13 @@ tecla_wire_v3_dispatch_status_t tecla_wire_v3_gateway_dispatch_set_bindings(
     const tecla_wire_v3_binding_t *bindings,
     uint8_t binding_count);
 
+/* Read-only exact ID+MAC allowlist check. Callers must serialize this against
+ * set_bindings() when the binding table can change at runtime. */
+bool tecla_wire_v3_gateway_is_bound(
+    const tecla_wire_v3_gateway_dispatch_t *gateway,
+    uint32_t firmware_node_id,
+    const uint8_t source_mac[TECLA_WIRE_V3_MAC_BYTES]);
+
 /* Buffers complete frames in RAM before sending LOCAL_VOLATILE_BUFFERED.
  * NACK/CACHE_FULL is sent when the RAM queue is full. ACK callback only reports
  * that the radio adapter accepted the send request; the node still must receive

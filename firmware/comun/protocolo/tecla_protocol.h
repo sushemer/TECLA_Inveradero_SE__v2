@@ -20,7 +20,9 @@ typedef enum {
 // Estados operativos del nodo que se transmiten o configuran.
 typedef enum {
     TECLA_NODO_OPERATIVO = 0,
-    TECLA_NODO_EN_MANTENIMIENTO = 1
+    TECLA_NODO_EN_MANTENIMIENTO = 1,
+    /* Administrative inactive state used by the v3 manifest bridge. */
+    TECLA_NODO_INACTIVO = 2
 } tecla_estado_operativo_t;
 
 // Destinos de telemetría que pueden combinarse como una máscara.
@@ -140,7 +142,7 @@ static inline uint8_t tecla_configuracion_es_valida(
         return 0U;
     }
 
-    if (configuracion->estado_operativo > TECLA_NODO_EN_MANTENIMIENTO ||
+    if (configuracion->estado_operativo > TECLA_NODO_INACTIVO ||
         (configuracion->destinos_lectura &
          (uint8_t)~(TECLA_DESTINO_PAGINA | TECLA_DESTINO_DIAGNOSTICO)) != 0U ||
         (configuracion->intervalo_lectura_s == 0U &&
