@@ -9,10 +9,30 @@ idf.py -B build-nodo4 -D "SDKCONFIG=sdkconfig.node4" -D "IDF_TARGET=esp32" -D "T
 
 El Nodo 2 usa ESP32-C3, DHT22 y VEML7700. El Nodo 4 usa ESP32-WROOM, cuatro SEN0193 y ADS1115. El perfil 4 solo declara los SEN0193; el lector activo aún no tiene driver ADS1115 y no informa humedad de suelo.
 
+`TECLA_SENSOR_PROFILE` selecciona las capacidades del binario; no es el ID SQL,
+la MAC ni la identidad técnica. `firmware_node_id` se provisiona por consola
+física y se guarda aparte en NVS. Mantenga un solo árbol de fuentes: cada nodo se
+prepara con el perfil de sensores que realmente tiene instalado, sin crear una
+copia completa del proyecto por combinación.
+
 ## Preparación de radio
 
 Copie `src/configuracion/node_config.example.h` a `src/configuracion/node_config.local.h` y ponga la MAC STA del gateway en `TECLA_GATEWAY_STA_MAC`. El canal debe coincidir entre gateway y nodos. No compile para flashear hasta poner la MAC real del gateway.
 
+El nodo anuncia capacidades/heartbeat cuando despierta; no puede recibir una
+consulta del gateway mientras duerme. El gateway consulta el manifiesto de la API,
+envía `MANIFEST_CONFIG` si los hashes no coinciden, y espera la confirmación y un
+heartbeat actualizado antes de pedir medición. La configuración aplicada se
+guarda en un blob NVS versionado con CRC. Sin manifiesto válido o con una ranura
+que no corresponda al perfil compilado, el nodo no mide ni reporta como si esa
+configuración estuviera aplicada.
+
 El gateway activo consulta su MAC STA con `esp_wifi_get_mac(WIFI_IF_STA, ...)` y la imprime por UART. El nodo activo aún no consulta ni imprime su propia MAC STA; obténgala por una herramienta de provisioning/diagnóstico autorizada antes de cargar la allowlist. No use direcciones inventadas ni trate la MAC como autenticación criptográfica.
 
 El lector activo aún no lee el ADS1115. Si se integra más adelante, los voltajes se reportarán inicialmente en mV sin calibrar, nunca como porcentaje de humedad sin driver y calibración. Esta compilación no valida físicamente los sensores ni el alcance de radio.
+
+El ciclo activo todavía no inicia sueño profundo ni mide el voltaje/porcentaje
+de batería. Los 10/20/40/60 minutos son política disponible/documentada, no un
+resultado de consumo medido ni una acción automática de este `app_main`. La MAC
+del gateway permanece fija en el header local; no hay cambio dinámico entre
+gateways ni CCMP configurado.

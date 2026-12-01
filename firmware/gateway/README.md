@@ -38,7 +38,11 @@ El endpoint local `/api/averages` existe, pero la ruta v2 actual no alimenta su 
 La opción `CONFIG_TECLA_GATEWAY_WIRE_V3_RADIO` sigue desactivada por defecto.
 Al habilitarla, el gateway consulta el manifiesto autenticado cada 60 s, cambia
 la allowlist de ID técnico + MAC y conserva hasta tres mapeos recientes en RAM
-para resolver las tramas que ya estaban en cola. El código de slot y medición
+para resolver las tramas que ya estaban en cola. Cuando despierta un nodo, compara
+los dos hashes del heartbeat: si difieren, envía `MANIFEST_CONFIG`; el nodo valida
+las ranuras de su perfil, guarda la configuración/hash en NVS y devuelve
+`MANIFEST_ACK`. El gateway espera un heartbeat con los hashes nuevos antes de
+mandar una instrucción de medición. El código de slot y medición
 del frame se traduce a `sensor_id` y `tipo_dato_id` SQL mediante la asignación
 exacta del manifiesto; el nodo no recibe ni transmite IDs SQL. En este candidato
 solo hay mapping para DHT22 (`dht22-1`, `gpio4`) y VEML7700
@@ -70,14 +74,21 @@ han ejecutado dentro de ESP-IDF ni contra una API y MySQL reales. La opción v3
 requiere configurar URL, ID SQL, secreto local individual y el modo v3. No se
 debe presentar como prueba de radio/API física.
 
+El nodo no descubre el gateway por sí solo: `node_config.local.h` fija la MAC STA
+y el canal del gateway al que enviará sus anuncios. Si se usa más de un gateway,
+la selección debe quedar provisionada y asignada explícitamente; la web no puede
+cambiar la MAC ya compilada del nodo. No se habilita selección automática porque
+RSSI o “el primero que contestó” no demuestra asignación ni identidad segura.
+
 La web registra gateway con ubicación física opcional independiente de las
 zonas de cultivo; después el operador vincula gateway↔nodo con nodo SQL,
 `firmware_node_id` y MAC STA verificada. La API no mueve nodos entre gateways
 sin revocar primero la asignación anterior. Los candidatos observados no se
 generan automáticamente por la placa y no vinculan por sí solos.
 
-Límites: la sincronización dinámica ID/MAC y la ingestión de telemetría central
-v3 son opcionales y no han pasado un build ESP-IDF ni prueba física. El snapshot
-NVS no conserva sensores ni el manifiesto completo. Siguen pendientes heartbeat
-central, consumidor HTTP de comandos y su ACK de aplicación al nodo, CCMP y una
-cola durable de lecturas. La ruta v2 conserva su allowlist estática 2/4.
+Límites: la sincronización dinámica ID/MAC, el manifiesto v3, el POST central y
+la radio v3 no han pasado un build ESP-IDF ni prueba física. El snapshot NVS del
+gateway conserva ID/MAC, no sensores ni el manifiesto completo; después de reiniciar
+sin API no se debe medir con una asignación desconocida. Siguen pendientes heartbeat
+central, consumidor HTTP de órdenes y su ACK de aplicación al nodo, CCMP y una cola
+durable de lecturas. La ruta v2 conserva su allowlist estática 2/4.

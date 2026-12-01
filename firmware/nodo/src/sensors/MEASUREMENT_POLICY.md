@@ -2,9 +2,9 @@
 
 ## Estado observado del firmware activo
 
-El `src/CMakeLists.txt` activo compila `app/app_main.c`; este archivo inicializa configuración y sensores, hace una sola llamada a `tecla_leer_sensores()` y retorna. No hay ciclo de muestreo, deep sleep, rendezvous, ESP-NOW o espera de ACK en ese target. `app_main-DESKTOP-BS27THB.c` no es compilado y no sirve como evidencia de comportamiento activo.
+El `src/CMakeLists.txt` activo compila `app/app_main.c` y siempre enlaza `comun/operacion/ciclo_nodo.c`. Cuando `CONFIG_TECLA_NODE_WIRE_V3_RADIO=y`, también compila el adaptador ESP-NOW v3. En esa configuración, `app_main` abre un rendezvous, mide una vez si el gateway lo solicita y espera el ACK de aplicación del frame. Con la opción apagada, hace una lectura local y no inicia radio. En ambos casos retorna después de esa ejecución: todavía no programa otro despertar ni entra en deep sleep. `app_main-DESKTOP-BS27THB.c` no es compilado y no sirve como evidencia del comportamiento activo.
 
-El perfil activo del nodo 2 usa DHT22 por el driver `dht` y VEML7700 por I²C. El VEML7700 se configura para integración de 100 ms y el driver espera 120 ms antes de leer una conversión. Los perfiles SEN0193 están declarados, pero el lector activo produce estado de error con `NAN`; no existe todavía una lectura ADS1115 utilizable en el ciclo activo.
+El perfil predeterminado del nodo 2 usa DHT22 por el driver `dht` y VEML7700 por I²C. El VEML7700 se configura para integración de 100 ms y el driver espera 120 ms antes de leer una conversión. El perfil previsto para nodo 4 declara la intención de conectar cuatro SEN0193, pero como el ADS1115 aún no está integrado ahora anuncia cero capacidades y no habilita lecturas de suelo. No existe una lectura ADS1115 utilizable en el ciclo activo.
 
 ## Validación local por tipo
 
@@ -54,7 +54,7 @@ El helper independiente `tecla_battery_policy_check()` conserva una segunda puer
 
 La máquina distingue modo administrativo **del nodo**: mantenimiento e inactivo omiten muestreo productivo y aún pasan por rendezvous. No modela estado de mantenimiento **del sensor** ni su lectura diagnóstica local-only; caché y filtro del gateway siguen pendientes y no deben confundirse con el estado del nodo. Al negar deep sleep, el módulo solicita armar una espera de gestión acotada. El llamador debe proveer un deadline finito y el siguiente rendezvous; el módulo puro no mantiene radio ni temporizadores por sí mismo.
 
-La máquina es host-only: no se incluye en CMake activo ni se llama desde `app_main.c`, que todavía inicializa, lee sensores una vez y retorna. No existe ciclo conectado de despertar→medir porcentaje→muestrear→radio/ACK→dormir, ni llamada a ADC o `esp_deep_sleep_start()`. La política de porcentaje y puerta de sueño tampoco están conectadas al flujo activo; el intervalo remoto/predeterminado actual no cambia por batería. No afirmar que el nodo ya ahorra energía mediante deep sleep.
+La máquina se incluye en el CMake activo y el adaptador `radio/node_wire_v3_espnow.c` la usa para correlacionar el envío y el ACK cuando v3 está habilitado. `app_main.c` no conecta todavía una secuencia periódica despertar→medir batería→muestrear→radio/ACK→dormir. No hay adquisición ADC de batería ni llamada a `esp_deep_sleep_start()`. La política de porcentaje y la puerta de sueño no controlan el flujo activo; el intervalo configurado no cambia según la batería. No afirmar que el nodo ya ahorra energía mediante deep sleep.
 
 ### 4. Evidencia y riesgo
 

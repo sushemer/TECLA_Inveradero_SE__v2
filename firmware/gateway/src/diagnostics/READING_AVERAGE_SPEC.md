@@ -13,7 +13,7 @@ El nodo toma una medición por ciclo de lectura y no guarda ventanas en NVS. El 
 | 1 Temperatura | DHT22 | Se agrega una muestra por ciclo cuando el modo del nodo es OPERATIVO, el nodo marca el sensor FUNCIONANDO y el valor es finito. |
 | 2 Humedad relativa | DHT22 | Misma muestra/ciclo; no se hacen cinco consultas consecutivas. |
 | 7 Iluminancia | VEML7700 | Se conserva la integración existente de 100 ms y espera de 120 ms; una lectura por ciclo. |
-| 4 Humedad del suelo | SEN0193, cuatro canales declarados | Excluido por ahora: el lector activo devuelve ERROR/NaN y no integra ADS1115. No se promedian voltajes ni se convierten a porcentaje sin driver y calibración. |
+| 4 Humedad del suelo | Perfil SEN0193 de cuatro canales previsto | Excluido: el perfil actual no anuncia ni habilita estos canales porque no hay ruta activa ADS1115 ni calibración. No se promedian voltajes ni se convierten a porcentaje sin driver y calibración. |
 
 El perfil activo documentado incluye DHT22 y VEML7700. SEN0193 está declarado en el perfil de cuatro canales, pero no es una fuente activa de mediciones. RSSI, estado del nodo, estado administrativo del sensor y salud no son códigos de promedio.
 
