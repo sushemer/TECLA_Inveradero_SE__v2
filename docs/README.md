@@ -1,11 +1,21 @@
-# Documentación del proyecto
+# Documentación del sistema embebido
 
-Esta carpeta contiene la documentación técnica de la parte embebida y sus enlaces de integración.
+Use este índice para encontrar la fuente correcta antes de editar.
 
-- `arquitectura/`: arquitectura, decisiones, diagnóstico y árbol de trabajo.
-- `protocolo/`: protocolo ESP-NOW y formato de comunicación.
-- `referencias/`: documentación oficial, repositorios de apoyo y videos separados por sensor, comunicación, energía, seguridad, API y pruebas.
-- `pruebas/`: compilación, metodología y próximos pasos de validación.
-- `talleres/`: Talleres realizados en la materia de Proyecto de Carrera (2026-2).
+## Para orientarse
 
-El firmware permanece en `firmware/` y no se reorganiza desde esta documentación.
+- [Mapa del repositorio y flujo de una lectura](arquitectura/00-mapa-del-repositorio.md)
+- [Estado del firmware y límites verificados](../firmware/STATUS_CANDIDATO.md)
+- [Arquitectura general](arquitectura/01-arquitectura-v2.md)
+- [Decisiones de diseño](arquitectura/02-decisiones-de-diseno.md)
+- [Estados, comunicación y sueño](arquitectura/03-modos-operativos-y-comunicacion.md)
+- [Identidad, enrolamiento y perfiles](arquitectura/04-identidad-enrolamiento-perfiles.md)
+
+## Temas
+
+- [Protocolo entre nodo y gateway](protocolo/README.md)
+- [Pruebas y metodología](pruebas/README.md)
+- [Referencias de sensores, radio, energía y API](referencias/README.md)
+- [Talleres](Talleres/README.md)
+
+El firmware está en firmware/ y las pruebas de prototipo en Pruebas/. Los circuitos de referencia están en Circuito/. Esta documentación no es evidencia de una compilación o prueba física.

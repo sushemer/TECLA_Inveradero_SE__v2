@@ -27,3 +27,7 @@ El promedio ambiental agrupa por nodo, ranura, medición y hashes del manifiesto
 El caché local de mantenimiento solo acepta una lectura cuando el nodo está operativo y el manifiesto exacto marca el sensor `EN MANTENIMIENTO`. Conserva hasta 16 valores individuales por cinco horas, muestra salud y desbordamientos, y no usa NVS ni el API central. El ACK de radio confirma la copia temporal del frame en la FIFO raw de 64 tramas, no la persistencia después de reiniciar. El caché, los reportes locales, RSSI y promedio se borran al reiniciar.
 
 El servidor local inicia antes de esperar STA. AP y ESP-NOW deben operar en el mismo canal; si el router fuerza uno incompatible, el gateway pausa central para conservar la radio local. V3 está desactivado por defecto. La ruta HTTP/radio está integrada en código detrás de Kconfig, pero aún no hay build ESP-IDF, prueba en ESP32 ni verificación extremo a extremo en este checkout.
+
+## Separación del servidor y la página
+
+local_server.c contiene el servidor HTTP, las rutas y el estado en memoria. local_page.c conserva el HTML, CSS y JavaScript del panel, y local_page.h expone el recurso al manejador de ruta. Ambos fuentes están registrados en firmware/gateway/src/CMakeLists.txt.

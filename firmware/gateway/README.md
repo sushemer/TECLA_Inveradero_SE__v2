@@ -98,3 +98,16 @@ el sondeo y despacho HTTP de órdenes y la radio v3 no han pasado un build ESP-I
 gateway conserva ID/MAC, no sensores ni el manifiesto completo; después de reiniciar
 sin API no se debe medir con una asignación desconocida. Siguen pendientes heartbeat
 central verificado en servidor, CCMP y una cola durable de lecturas. La ruta v2 conserva su allowlist estática 2/4.
+
+## Mapa del código
+
+- src/app/app_main.c coordina el arranque, la recepción y los servicios del gateway.
+- src/radio/gateway_espnow_tx.c contiene el envío serializado y la espera del callback MAC.
+- src/queue/ y src/commands/ contienen la cola durable y el puente de comandos.
+- src/registry/ administra vínculos y la copia válida del manifiesto.
+- src/telemetry/ transforma mensajes de medición y configuración.
+- src/diagnostics/ mantiene RSSI, promedios y lecturas locales en RAM.
+- src/network/web_server/local_server.c atiende rutas y datos locales.
+- src/network/web_server/local_page.c contiene el HTML, CSS y JavaScript del panel local.
+
+La definición del target está en src/CMakeLists.txt. Antes de mover una fuente, actualice esa lista y compruebe sus includes. La separación de módulos es incremental: app_main.c todavía coordina varias llamadas HTTP y conserva integración que requiere dividirse por etapas.

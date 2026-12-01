@@ -1,5 +1,10 @@
 # Arquitectura
 
-Documentos sobre la arquitectura v2, decisiones de diseño, diagnóstico local y árbol de trabajo.
+Empiece por el [mapa del repositorio y flujo de una lectura](00-mapa-del-repositorio.md). Después consulte:
 
-La implementación del firmware se conserva en `firmware/`; esta carpeta solo organiza la documentación.
+- [Arquitectura general](01-arquitectura-v2.md)
+- [Decisiones de diseño](02-decisiones-de-diseno.md)
+- [Estados, comunicación y sueño](03-modos-operativos-y-comunicacion.md)
+- [Identidad, enrolamiento y perfiles](04-identidad-enrolamiento-perfiles.md)
+
+Los documentos describen decisiones y límites; compruebe el estado de cada función en [STATUS_CANDIDATO.md](../../firmware/STATUS_CANDIDATO.md).

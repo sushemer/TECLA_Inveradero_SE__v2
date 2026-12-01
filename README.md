@@ -1,4 +1,13 @@
 # Sistema de monitoreo para invernadero - Versión 2
+
+## Navegación rápida
+
+- [Mapa del repositorio y recorrido de una lectura](docs/arquitectura/00-mapa-del-repositorio.md): ubica nodo, gateway, protocolo, pruebas y límites.
+- [Estado real del firmware](firmware/STATUS_CANDIDATO.md): distingue código implementado, pruebas host y validación física pendiente.
+- [Índice de documentación](docs/README.md)
+- [Guía del firmware](firmware/README.md)
+
+El proyecto web y la API viven en el repositorio [CimaInvernadero](https://github.com/ClubTECLA/CimaInvernadero), separado de este firmware.
 Este repositorio corresponde a la **segunda versión del sistema de monitoreo para invernadero**, desarrollada como continuación y actualización del proyecto original.
 
 La nueva versión busca mejorar la arquitectura del sistema, reducir el cableado, simplificar la comunicación entre dispositivos y facilitar la incorporación de nuevos sensores, nodos y funciones de control.
