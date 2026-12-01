@@ -5,6 +5,7 @@
 
 #include "esp_event.h"
 #include "esp_log.h"
+#include "esp_netif.h"
 #include "esp_now.h"
 #include "esp_random.h"
 #include "esp_timer.h"
@@ -18,7 +19,10 @@
 #include "tecla_wire_v3.h"
 #include "ciclo_nodo.h"
 #include "../configuracion/configuracion_sensores.h"
+#include "../configuracion/command_config_state.h"
 #include "../configuracion/manifest_config_state.h"
+#include "../storage/command_config_nvs.h"
+#include "../storage/configuracion_nvs.h"
 #include "../storage/manifest_config_nvs.h"
 
 #if __has_include("node_config.local.h")
@@ -42,12 +46,14 @@ typedef struct {
 static const char *TAG = "node_wire_v3";
 static uint32_t s_firmware_node_id;
 static uint32_t s_management_seq;
+static uint32_t s_command_ack_seq;
 static uint8_t s_boot_id[16];
 static uint8_t s_gateway_mac[ESP_NOW_ETH_ALEN];
 static QueueHandle_t s_rx_queue;
 static bool s_radio_ready;
 static bool s_manifest_applied;
 static tecla_wire_v3_manifest_config_t s_manifest_config;
+static tecla_node_command_state_t s_command_state;
 
 static void generate_boot_id(uint8_t out[16])
 {
@@ -188,9 +194,14 @@ static esp_err_t send_wake_heartbeat(
     };
     memcpy(header.boot_id, s_boot_id, sizeof(header.boot_id));
     tecla_wire_v3_message_t message = {0};
-    message.heartbeat.command_config_revision_applied = 0U;
+    message.heartbeat.command_config_revision_applied =
+        s_command_state.applied_revision;
     message.heartbeat.effective_mode = mode_to_wire(configuration->estado_operativo);
-    message.heartbeat.last_command_present = false;
+    message.heartbeat.last_command_present = s_command_state.last_applied_present;
+    if (s_command_state.last_applied_present) {
+        memcpy(message.heartbeat.last_applied_command_id,
+            s_command_state.last_applied.command_id, 16U);
+    }
     if (s_manifest_applied) {
         memcpy(message.heartbeat.manifest_revision_applied,
             s_manifest_config.manifest_revision, 32U);
@@ -247,6 +258,157 @@ static esp_err_t send_manifest_ack(
     return esp_now_send(s_gateway_mac, frame, frame_len);
 }
 
+static esp_err_t send_command_ack(
+    const tecla_wire_v3_command_config_t *command,
+    uint32_t applied_revision, uint8_t stage, uint8_t reason)
+{
+    if (command == NULL || s_command_ack_seq >= UINT32_MAX - 1U)
+        return ESP_ERR_INVALID_STATE;
+    const uint32_t seq = ++s_command_ack_seq;
+    tecla_wire_v3_header_t header = {
+        .firmware_node_id = s_firmware_node_id,
+        .seq = seq,
+        .type = TECLA_WIRE_V3_COMMAND_ACK,
+    };
+    memcpy(header.boot_id, s_boot_id, sizeof(header.boot_id));
+    tecla_wire_v3_message_t message = {0};
+    memcpy(message.command_ack.command_id, command->command_id, 16U);
+    message.command_ack.command_config_revision_expected =
+        command->command_config_revision_expected;
+    message.command_ack.command_config_revision_target =
+        command->command_config_revision_target;
+    message.command_ack.command_config_revision_applied = applied_revision;
+    message.command_ack.stage = stage;
+    message.command_ack.reason = reason;
+    uint8_t frame[TECLA_WIRE_V3_MAX_FRAME_SIZE];
+    size_t frame_len = 0U;
+    if (tecla_wire_v3_encode_typed(&header, &message, frame, sizeof(frame),
+            &frame_len) != TECLA_WIRE_V3_OK) return ESP_ERR_INVALID_ARG;
+    return esp_now_send(s_gateway_mac, frame, frame_len);
+}
+
+static esp_err_t send_command_terminal(
+    const tecla_wire_v3_command_config_t *command,
+    uint32_t applied_revision, uint8_t terminal_stage, uint8_t reason)
+{
+    const esp_err_t received_err = send_command_ack(command, 0U,
+        TECLA_WIRE_V3_COMMAND_ACK_RECEIVED_NODE, 0U);
+    if (received_err != ESP_OK)
+        ESP_LOGW(TAG, "No se pudo enviar RECEIVED_NODE antes del resultado (%s)",
+                 esp_err_to_name(received_err));
+    return send_command_ack(command, applied_revision, terminal_stage, reason);
+}
+
+static void persist_command_rejection(
+    const tecla_wire_v3_command_config_t *command, uint8_t reason)
+{
+    tecla_node_command_state_t next = s_command_state;
+    if (!tecla_node_command_mark_rejected(&next, command, reason)) return;
+    const esp_err_t saved = tecla_node_command_state_nvs_save(
+        s_firmware_node_id, &next);
+    if (saved == ESP_OK) s_command_state = next;
+    else ESP_LOGE(TAG, "No se pudo guardar el rechazo de command_id (err=%s)",
+                  esp_err_to_name(saved));
+}
+
+static esp_err_t process_command_config(
+    const tecla_wire_v3_command_config_t *command,
+    tecla_configuracion_nodo_t *runtime_configuration)
+{
+    if (command == NULL || runtime_configuration == NULL)
+        return ESP_ERR_INVALID_ARG;
+    tecla_wire_v3_capabilities_t capabilities = {0};
+    fill_capabilities(&capabilities);
+    uint8_t reason = TECLA_NODE_COMMAND_REASON_INVALID_STATE;
+    const tecla_node_command_decision_t decision = tecla_node_command_decide(
+        command, s_manifest_applied ? &s_manifest_config : NULL,
+        &capabilities, &s_command_state, &reason);
+
+    if (decision == TECLA_NODE_COMMAND_REJECT) {
+        if (reason != TECLA_NODE_COMMAND_REASON_COMMAND_ID_CONFLICT)
+            persist_command_rejection(command, reason);
+        const esp_err_t ack_err = send_command_terminal(command,
+            s_command_state.applied_revision, TECLA_WIRE_V3_COMMAND_ACK_REJECTED,
+            reason);
+        ESP_LOGW(TAG, "COMMAND_CONFIG rechazado; razón wire %u", (unsigned)reason);
+        return ack_err;
+    }
+    if (decision == TECLA_NODE_COMMAND_ALREADY_APPLIED) {
+        return send_command_terminal(command, s_command_state.applied_revision,
+            TECLA_WIRE_V3_COMMAND_ACK_APPLIED, 0U);
+    }
+    if (decision == TECLA_NODE_COMMAND_ALREADY_REJECTED) {
+        return send_command_terminal(command, s_command_state.applied_revision,
+                                TECLA_WIRE_V3_COMMAND_ACK_REJECTED, reason);
+    }
+    if (decision == TECLA_NODE_COMMAND_NEW) {
+        tecla_node_command_state_t pending = s_command_state;
+        if (!tecla_node_command_set_pending(&pending, command)) {
+            const uint8_t invalid_reason = TECLA_NODE_COMMAND_REASON_INVALID_STATE;
+            persist_command_rejection(command, invalid_reason);
+            return send_command_terminal(command, s_command_state.applied_revision,
+                TECLA_WIRE_V3_COMMAND_ACK_REJECTED, invalid_reason);
+        }
+        const esp_err_t pending_err = tecla_node_command_state_nvs_save(
+            s_firmware_node_id, &pending);
+        if (pending_err != ESP_OK) {
+            ESP_LOGE(TAG, "No se guardó COMMAND_CONFIG antes de ACK RECEIVED_NODE (%s)",
+                     esp_err_to_name(pending_err));
+            persist_command_rejection(command,
+                TECLA_NODE_COMMAND_REASON_PERSISTENCE_FAILURE);
+            return send_command_terminal(command, s_command_state.applied_revision,
+                TECLA_WIRE_V3_COMMAND_ACK_REJECTED,
+                TECLA_NODE_COMMAND_REASON_PERSISTENCE_FAILURE);
+        }
+        s_command_state = pending;
+    }
+
+    /* A pending command resumes only after a fresh server-authorized dispatch.
+     * The node has no trusted UTC clock to enforce command expiry by itself. */
+    const esp_err_t received_err = send_command_ack(command, 0U,
+        TECLA_WIRE_V3_COMMAND_ACK_RECEIVED_NODE, 0U);
+    if (received_err != ESP_OK)
+        ESP_LOGW(TAG, "No se pudo enviar RECEIVED_NODE (%s); se intentará al recibir otra entrega",
+                 esp_err_to_name(received_err));
+
+    tecla_configuracion_nodo_t next_runtime = *runtime_configuration;
+    const tecla_node_manifest_status_t apply_status =
+        tecla_node_manifest_apply_runtime(&s_manifest_config, &capabilities,
+                                           &next_runtime);
+    if (apply_status != TECLA_NODE_MANIFEST_OK) {
+        reason = apply_status == TECLA_NODE_MANIFEST_UNSUPPORTED_CAPABILITY
+            ? TECLA_NODE_COMMAND_REASON_UNSUPPORTED_SLOT
+            : TECLA_NODE_COMMAND_REASON_MANIFEST_MISMATCH;
+        persist_command_rejection(command, reason);
+        return send_command_ack(command, s_command_state.applied_revision,
+                                TECLA_WIRE_V3_COMMAND_ACK_REJECTED, reason);
+    }
+    const esp_err_t config_err = tecla_configuracion_nvs_guardar(&next_runtime);
+    if (config_err != ESP_OK) {
+        reason = TECLA_NODE_COMMAND_REASON_PERSISTENCE_FAILURE;
+        persist_command_rejection(command, reason);
+        (void)send_command_ack(command, s_command_state.applied_revision,
+                               TECLA_WIRE_V3_COMMAND_ACK_REJECTED,
+                               reason);
+        return config_err;
+    }
+    tecla_node_command_state_t applied = s_command_state;
+    if (!tecla_node_command_mark_applied(&applied, command))
+        return ESP_ERR_INVALID_STATE;
+    const esp_err_t applied_err = tecla_node_command_state_nvs_save(
+        s_firmware_node_id, &applied);
+    if (applied_err != ESP_OK) {
+        /* The PENDING snapshot permits an authorized retry after reboot. */
+        ESP_LOGE(TAG, "Configuración guardada, pero no se confirmó command_id en NVS (%s)",
+                 esp_err_to_name(applied_err));
+        return applied_err;
+    }
+    s_command_state = applied;
+    *runtime_configuration = next_runtime;
+    return send_command_ack(command, s_command_state.applied_revision,
+                            TECLA_WIRE_V3_COMMAND_ACK_APPLIED, 0U);
+}
+
 static tecla_node_manifest_status_t aplicar_config_manifest(
     const tecla_wire_v3_manifest_config_t *incoming,
     tecla_configuracion_nodo_t *runtime_configuration)
@@ -282,6 +444,16 @@ esp_err_t tecla_node_wire_v3_radio_rendezvous(
     if (!s_radio_ready || configuration == NULL || sample_requested == NULL ||
         wake_seq_out == NULL) return ESP_ERR_INVALID_ARG;
     *sample_requested = false;
+
+    bool command_state_found = false;
+    const esp_err_t command_state_err = tecla_node_command_state_nvs_load(
+        s_firmware_node_id, &s_command_state, &command_state_found);
+    if (command_state_err != ESP_OK) {
+        ESP_LOGE(TAG, "Estado durable de comandos inválido; se bloquea el nodo (%s)",
+                 esp_err_to_name(command_state_err));
+        return command_state_err;
+    }
+    if (!command_state_found) tecla_node_command_state_clear(&s_command_state);
 
     tecla_wire_v3_capabilities_t compiled_capabilities = {0};
     fill_capabilities(&compiled_capabilities);
@@ -353,9 +525,19 @@ esp_err_t tecla_node_wire_v3_radio_rendezvous(
         if (tecla_wire_v3_decode_typed(item.frame, item.frame_len,
                 &incoming_header, &incoming_message) != TECLA_WIRE_V3_OK ||
             incoming_header.firmware_node_id != s_firmware_node_id ||
-            incoming_header.seq != wake_seq ||
             memcmp(incoming_header.boot_id, s_boot_id, sizeof(s_boot_id)) != 0)
             continue;
+        if (incoming_header.type == TECLA_WIRE_V3_COMMAND_CONFIG) {
+            if (incoming_header.seq == 0U || incoming_header.seq == UINT32_MAX)
+                continue;
+            const esp_err_t command_err = process_command_config(
+                &incoming_message.command_config, configuration);
+            if (command_err != ESP_OK)
+                ESP_LOGW(TAG, "Procesamiento de COMMAND_CONFIG terminó con %s",
+                         esp_err_to_name(command_err));
+            continue;
+        }
+        if (incoming_header.seq != wake_seq) continue;
         if (incoming_header.type == TECLA_WIRE_V3_MANIFEST_CONFIG) {
             const tecla_node_manifest_status_t apply_status = aplicar_config_manifest(
                 &incoming_message.manifest_config, configuration);
@@ -451,7 +633,7 @@ static esp_err_t encode_sample(const tecla_configuracion_nodo_t *configuration,
 
     tecla_wire_v3_message_t message = {0};
     tecla_wire_v3_telemetry_t *telemetry = &message.telemetry;
-    telemetry->command_config_revision_applied = 0U;
+    telemetry->command_config_revision_applied = s_command_state.applied_revision;
     telemetry->effective_mode = mode_to_wire(configuration->estado_operativo);
     telemetry->sample_interval_s = configuration->intervalo_lectura_s;
     telemetry->sample_uptime_ms = (uint64_t)esp_timer_get_time() / 1000U;

@@ -1,6 +1,7 @@
 set(tecla_node_sources
     "app/app_main.c" "sensors/lectura_sensores.c" "sensors/sensor_validation.c"
     "power/battery_policy.c" "sensors/veml7700.c" "configuracion/configuracion_remota.c"
+    "configuracion/command_config_state.c" "storage/command_config_nvs.c"
     "storage/configuracion_nvs.c" "storage/node_identity.c" "storage/node_identity_nvs.c"
     "configuracion/manifest_config_state.c" "storage/manifest_config_nvs.c"
     "../../comun/operacion/ciclo_nodo.c" "../../protocol/v3/tecla_wire_v3.c"

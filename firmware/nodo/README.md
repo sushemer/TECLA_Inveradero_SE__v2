@@ -29,6 +29,8 @@ configuración estuviera aplicada.
 
 El gateway activo consulta su MAC STA con `esp_wifi_get_mac(WIFI_IF_STA, ...)` y la imprime por UART. El nodo activo aún no consulta ni imprime su propia MAC STA; obténgala por una herramienta de provisioning/diagnóstico autorizada antes de cargar la allowlist. No use direcciones inventadas ni trate la MAC como autenticación criptográfica.
 
+La opción `CONFIG_TECLA_NODE_WIRE_V3_RADIO` incluye recepción de `COMMAND_CONFIG`: el nodo exige que modo, intervalos, slots y hashes coincidan con el manifiesto aplicado, persiste primero la orden pendiente y confirma `APPLIED` únicamente después de persistir la configuración y su revisión. Un comando pendiente tras reinicio solo se reanuda cuando llega un despacho nuevo autorizado por el servidor; el nodo no tiene reloj UTC confiable para decidir por sí mismo si venció. Esta ruta es optativa y apagada por defecto; el gateway aún no sondea ni despacha órdenes por HTTP/radio, así que no está integrada de extremo a extremo. El estado y las pruebas host están en `src/configuracion/command_config_state.*`, `src/storage/command_config_nvs.*` y `tests/command_config_state_test.c`.
+
 El lector activo aún no lee el ADS1115. Si se integra más adelante, los voltajes se reportarán inicialmente en mV sin calibrar, nunca como porcentaje de humedad sin driver y calibración. Esta compilación no valida físicamente los sensores ni el alcance de radio.
 
 El ciclo activo todavía no inicia sueño profundo ni mide el voltaje/porcentaje

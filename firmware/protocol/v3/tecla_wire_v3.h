@@ -36,6 +36,12 @@ typedef enum {
 } tecla_wire_v3_management_ack_stage_t;
 
 typedef enum {
+    TECLA_WIRE_V3_COMMAND_ACK_RECEIVED_NODE = 1,
+    TECLA_WIRE_V3_COMMAND_ACK_APPLIED = 2,
+    TECLA_WIRE_V3_COMMAND_ACK_REJECTED = 3
+} tecla_wire_v3_command_ack_stage_t;
+
+typedef enum {
     TECLA_WIRE_V3_REASON_NONE = 0,
     TECLA_WIRE_V3_REASON_SAMPLE_NOT_DUE = 1,
     TECLA_WIRE_V3_REASON_NODE_INACTIVE = 2,
