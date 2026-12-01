@@ -228,6 +228,11 @@ int main(void)
     assert(decoded.management_response.action == TECLA_WIRE_V3_SAMPLE_SKIP &&
            decoded.management_response.reason == TECLA_WIRE_V3_REASON_NO_ENABLED_SENSORS);
 
+    typed.management_response.reason = TECLA_WIRE_V3_REASON_COMMAND_PENDING;
+    assert(typed_roundtrip(&h, &typed, &decoded) == 30U);
+    assert(decoded.management_response.action == TECLA_WIRE_V3_SAMPLE_SKIP &&
+           decoded.management_response.reason == TECLA_WIRE_V3_REASON_COMMAND_PENDING);
+
     memset(&typed, 0, sizeof(typed)); init_header(&h, TECLA_WIRE_V3_MANAGEMENT_ACK);
     typed.management_ack.action = TECLA_WIRE_V3_SAMPLE_REQUEST;
     typed.management_ack.stage = TECLA_WIRE_V3_MANAGEMENT_ACK_RECEIVED;

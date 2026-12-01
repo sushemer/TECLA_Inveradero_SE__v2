@@ -77,6 +77,12 @@
 #define GATEWAY_TELEMETRY_RETRY_MS 5000U
 #define GATEWAY_TELEMETRY_REQUEST_CAPACITY 4096U
 #define GATEWAY_TELEMETRY_RESPONSE_CAPACITY 8192U
+#define GATEWAY_COMMAND_RESPONSE_CAPACITY 4096U
+#define GATEWAY_COMMAND_WAKE_QUEUE_LENGTH 8U
+#define GATEWAY_COMMAND_POLL_MS 15000U
+#define GATEWAY_COMMAND_REPORT_RETRY_MS 5000U
+#define GATEWAY_COMMAND_HTTP_TIMEOUT_MS 1200
+#define GATEWAY_COMMAND_WAKE_BUDGET_MS 9000U
 #define GATEWAY_MANIFEST_HISTORY_SLOTS 3U
 #define HTTP_TIMEOUT_MS 5000
 #define WIFI_RETRY_DELAY_MS 500U
@@ -117,8 +123,12 @@ static const tecla_wire_v3_binding_t gateway_v3_bindings[] =
 static tecla_wire_v3_gateway_dispatch_t gateway_v3_dispatch;
 static QueueHandle_t gateway_v3_rx_queue;
 static QueueHandle_t gateway_candidate_queue;
+static QueueHandle_t gateway_command_wake_queue;
 static SemaphoreHandle_t gateway_v3_mutex;
 static bool gateway_v3_ready;
+static bool gateway_command_storage_ready;
+static TaskHandle_t gateway_command_worker_task;
+static TickType_t gateway_command_last_poll_tick;
 static tecla_gateway_registry_snapshot_t gateway_registry_snapshot;
 static bool gateway_registry_snapshot_found;
 static bool gateway_registry_snapshot_invalid;
@@ -138,6 +148,12 @@ typedef struct {
     uint8_t assignment_revision[32];
 } gateway_pending_manifest_ack_t;
 static gateway_pending_manifest_ack_t gateway_pending_manifest_acks[TECLA_GATEWAY_REGISTRY_MAX_NODES];
+typedef struct {
+    gateway_v3_rx_item_t heartbeat;
+    uint8_t decision_reason;
+} gateway_command_wake_t;
+static bool enviar_ack_v3(void *context, const uint8_t destination_mac[6],
+                          const uint8_t *frame, size_t frame_len);
 #endif
 
 typedef struct {
@@ -225,6 +241,1004 @@ static bool json_text_copy(cJSON *value, char *out, size_t capacity)
     if (length == 0U || length >= capacity) return false;
     memcpy(out, value->valuestring, length + 1U);
     return true;
+}
+
+static int uuid_hex_digit(char value)
+{
+    if (value >= '0' && value <= '9') return value - '0';
+    if (value >= 'a' && value <= 'f') return value - 'a' + 10;
+    if (value >= 'A' && value <= 'F') return value - 'A' + 10;
+    return -1;
+}
+
+static bool uuid_from_json(cJSON *value, uint8_t output[16])
+{
+    if (!cJSON_IsString(value) || value->valuestring == NULL ||
+        strlen(value->valuestring) != 36U || output == NULL) return false;
+    const char *text = value->valuestring;
+    uint8_t decoded[16] = {0U};
+    size_t byte_index = 0U;
+    for (size_t i = 0U; i < 36U;) {
+        if (i == 8U || i == 13U || i == 18U || i == 23U) {
+            if (text[i] != '-') return false;
+            ++i;
+            continue;
+        }
+        if (i + 1U >= 36U || byte_index >= sizeof(decoded)) return false;
+        const int high = uuid_hex_digit(text[i]);
+        const int low = uuid_hex_digit(text[i + 1U]);
+        if (high < 0 || low < 0) return false;
+        decoded[byte_index++] = (uint8_t)((high << 4) | low);
+        i += 2U;
+    }
+    if (byte_index != sizeof(decoded)) return false;
+    memcpy(output, decoded, sizeof(decoded));
+    return true;
+}
+
+static void uuid_to_text(const uint8_t uuid[16], char output[37])
+{
+    static const char hex[] = "0123456789abcdef";
+    static const uint8_t hyphen_positions[] = {8U, 13U, 18U, 23U};
+    size_t output_index = 0U;
+    size_t byte_index = 0U;
+    for (uint8_t position = 0U; position < 36U; ++position) {
+        bool hyphen = false;
+        for (size_t h = 0U; h < sizeof(hyphen_positions); ++h)
+            if (position == hyphen_positions[h]) hyphen = true;
+        if (hyphen) {
+            output[position] = '-';
+        } else {
+            const uint8_t value = uuid[byte_index / 2U];
+            output[position] = (byte_index % 2U) == 0U
+                ? hex[value >> 4U] : hex[value & 0x0FU];
+            ++byte_index;
+        }
+        ++output_index;
+    }
+    output[output_index] = '\0';
+}
+
+static bool decimal_field(const char *text, size_t offset, size_t width,
+                          unsigned *value_out)
+{
+    if (text == NULL || value_out == NULL || width == 0U) return false;
+    unsigned value = 0U;
+    for (size_t i = 0U; i < width; ++i) {
+        const char digit = text[offset + i];
+        if (digit < '0' || digit > '9') return false;
+        value = value * 10U + (unsigned)(digit - '0');
+    }
+    *value_out = value;
+    return true;
+}
+
+/* The API serializes MySQL UTC timestamps as RFC3339 strings ending in Z.
+ * Parse that server-supplied absolute expiry without relying on gateway RTC. */
+static bool api_utc_epoch_seconds(cJSON *value, uint64_t *epoch_out)
+{
+    if (!cJSON_IsString(value) || value->valuestring == NULL || epoch_out == NULL)
+        return false;
+    const char *text = value->valuestring;
+    const size_t length = strlen(text);
+    if (length < 20U || text[4] != '-' || text[7] != '-' || text[10] != 'T' ||
+        text[13] != ':' || text[16] != ':') return false;
+    unsigned year = 0U, month = 0U, day = 0U;
+    unsigned hour = 0U, minute = 0U, second = 0U;
+    if (!decimal_field(text, 0U, 4U, &year) ||
+        !decimal_field(text, 5U, 2U, &month) ||
+        !decimal_field(text, 8U, 2U, &day) ||
+        !decimal_field(text, 11U, 2U, &hour) ||
+        !decimal_field(text, 14U, 2U, &minute) ||
+        !decimal_field(text, 17U, 2U, &second) || year < 1970U ||
+        month < 1U || month > 12U || hour > 23U || minute > 59U ||
+        second > 59U) return false;
+    static const uint8_t days_per_month[] =
+        {31U, 28U, 31U, 30U, 31U, 30U, 31U, 31U, 30U, 31U, 30U, 31U};
+    const bool leap_year = (year % 4U) == 0U &&
+        ((year % 100U) != 0U || (year % 400U) == 0U);
+    unsigned max_day = days_per_month[month - 1U];
+    if (month == 2U && leap_year) ++max_day;
+    if (day < 1U || day > max_day) return false;
+
+    size_t suffix = 19U;
+    if (suffix < length && text[suffix] == '.') {
+        ++suffix;
+        const size_t fraction_start = suffix;
+        while (suffix < length && text[suffix] >= '0' && text[suffix] <= '9') ++suffix;
+        if (suffix == fraction_start) return false;
+    }
+    if (suffix + 1U != length || text[suffix] != 'Z') return false;
+
+    uint64_t days = 0U;
+    for (unsigned y = 1970U; y < year; ++y)
+        days += ((y % 4U) == 0U && ((y % 100U) != 0U || (y % 400U) == 0U))
+            ? 366U : 365U;
+    for (unsigned m = 1U; m < month; ++m) {
+        days += days_per_month[m - 1U];
+        if (m == 2U && leap_year) ++days;
+    }
+    days += day - 1U;
+    *epoch_out = days * 86400U + (uint64_t)hour * 3600U +
+        (uint64_t)minute * 60U + second;
+    return *epoch_out != 0U;
+}
+
+static bool json_bool(cJSON *value, bool *output)
+{
+    if (!cJSON_IsBool(value) || output == NULL) return false;
+    *output = cJSON_IsTrue(value);
+    return true;
+}
+
+static uint8_t command_mode_from_json(cJSON *value)
+{
+    if (!cJSON_IsString(value) || value->valuestring == NULL) return 0U;
+    if (strcmp(value->valuestring, "OPERATIVO") == 0) return 1U;
+    if (strcmp(value->valuestring, "INACTIVO") == 0) return 2U;
+    if (strcmp(value->valuestring, "EN MANTENIMIENTO") == 0) return 3U;
+    return 0U;
+}
+
+static uint8_t command_sensor_state_from_json(cJSON *value)
+{
+    if (!cJSON_IsString(value) || value->valuestring == NULL) return 0U;
+    if (strcmp(value->valuestring, "OPERATIVO") == 0) return 1U;
+    if (strcmp(value->valuestring, "INACTIVO") == 0) return 2U;
+    if (strcmp(value->valuestring, "EN MANTENIMIENTO") == 0) return 3U;
+    return 0U;
+}
+
+static bool command_from_api_json(cJSON *dto,
+                                  tecla_gateway_command_t *command_out)
+{
+    if (!cJSON_IsObject(dto) || command_out == NULL) return false;
+    cJSON *type = cJSON_GetObjectItemCaseSensitive(dto, "tipo");
+    cJSON *id = cJSON_GetObjectItemCaseSensitive(dto, "id");
+    cJSON *command_id = cJSON_GetObjectItemCaseSensitive(dto, "command_id");
+    cJSON *firmware_id = cJSON_GetObjectItemCaseSensitive(dto, "firmware_node_id");
+    cJSON *expected = cJSON_GetObjectItemCaseSensitive(dto,
+        "command_config_revision_expected");
+    cJSON *target = cJSON_GetObjectItemCaseSensitive(dto,
+        "command_config_revision_target");
+    cJSON *expires = cJSON_GetObjectItemCaseSensitive(dto, "vence_at");
+    cJSON *payload = cJSON_GetObjectItemCaseSensitive(dto, "payload");
+    if (!cJSON_IsString(type) || type->valuestring == NULL ||
+        strcmp(type->valuestring, "CONFIGURAR_NODO") != 0 ||
+        !cJSON_IsObject(payload)) return false;
+
+    uint8_t uuid[16] = {0U};
+    uint8_t second_uuid[16] = {0U};
+    const bool has_id = id != NULL;
+    const bool has_command_id = command_id != NULL;
+    if ((has_id && !uuid_from_json(id, uuid)) ||
+        (has_command_id && !uuid_from_json(command_id, second_uuid)) ||
+        (!has_id && !has_command_id) ||
+        (has_id && has_command_id &&
+         memcmp(uuid, second_uuid, sizeof(uuid)) != 0)) return false;
+    if (!has_id) memcpy(uuid, second_uuid, sizeof(uuid));
+
+    tecla_gateway_command_t command = {0};
+    uint64_t expires_epoch = 0U;
+    if (!json_u32(firmware_id, false, &command.firmware_node_id) ||
+        !json_u32(expected, true, &command.config_revision_expected) ||
+        !json_u32(target, false, &command.config_revision_target) ||
+        command.config_revision_target <= command.config_revision_expected ||
+        !api_utc_epoch_seconds(expires, &expires_epoch)) return false;
+    memcpy(command.command_id, uuid, sizeof(uuid));
+    command.expires_at_epoch_s = expires_epoch;
+
+    tecla_wire_v3_command_config_t wire = {0};
+    memcpy(wire.command_id, uuid, sizeof(uuid));
+    wire.command_config_revision_expected = command.config_revision_expected;
+    wire.command_config_revision_target = command.config_revision_target;
+    wire.effective_mode = command_mode_from_json(
+        cJSON_GetObjectItemCaseSensitive(payload, "effective_mode"));
+    uint32_t sample_interval = 0U;
+    uint32_t management_interval = 0U;
+    if (wire.effective_mode == 0U ||
+        !json_u32(cJSON_GetObjectItemCaseSensitive(payload, "sample_interval_s"),
+                  false, &sample_interval) ||
+        !json_u32(cJSON_GetObjectItemCaseSensitive(payload,
+                  "management_poll_interval_s"), false, &management_interval) ||
+        (sample_interval != 600U && sample_interval != 1200U &&
+         sample_interval != 2400U && sample_interval != 3600U) ||
+        management_interval < 60U || management_interval > 86400U ||
+        !hash_from_json(cJSON_GetObjectItemCaseSensitive(payload, "manifest_revision"),
+                        wire.manifest_revision) ||
+        !hash_from_json(cJSON_GetObjectItemCaseSensitive(payload, "assignment_revision"),
+                        wire.assignment_revision)) return false;
+    wire.sample_interval_s = (uint16_t)sample_interval;
+    wire.management_poll_interval_s = management_interval;
+
+    cJSON *slots = cJSON_GetObjectItemCaseSensitive(payload, "slots");
+    if (!cJSON_IsArray(slots) ||
+        (size_t)cJSON_GetArraySize(slots) > TECLA_WIRE_V3_MAX_SLOTS) return false;
+    cJSON *slot_json = NULL;
+    cJSON_ArrayForEach(slot_json, slots) {
+        if (!cJSON_IsObject(slot_json) ||
+            wire.slot_count >= TECLA_WIRE_V3_MAX_SLOTS) return false;
+        uint32_t slot_code = 0U;
+        bool enabled = false;
+        uint8_t state = command_sensor_state_from_json(
+            cJSON_GetObjectItemCaseSensitive(slot_json, "estado_administrativo"));
+        if (!json_u32(cJSON_GetObjectItemCaseSensitive(slot_json, "slot_code"),
+                      false, &slot_code) || slot_code > 254U || state == 0U ||
+            !json_bool(cJSON_GetObjectItemCaseSensitive(slot_json, "enabled"),
+                       &enabled)) return false;
+        for (uint8_t i = 0U; i < wire.slot_count; ++i)
+            if (wire.slots[i].slot_code == (uint8_t)slot_code) return false;
+        tecla_wire_v3_slot_t *slot = &wire.slots[wire.slot_count++];
+        slot->slot_code = (uint8_t)slot_code;
+        slot->estado_administrativo = state;
+        slot->enabled = enabled ? 1U : 0U;
+    }
+
+    if (!tecla_gateway_command_wire_config_to_queue(&wire, &command)) return false;
+    *command_out = command;
+    return true;
+}
+
+static esp_err_t gateway_command_http_json(esp_http_client_method_t method,
+    const char *path, const char *request_body, int *http_status_out,
+    cJSON **response_json_out)
+{
+    if (path == NULL || http_status_out == NULL || response_json_out == NULL ||
+        TECLA_GATEWAY_SQL_ID == 0U || TECLA_GATEWAY_API_KEY[0] == '\0' ||
+        network_settings.api_base_url[0] == '\0') return ESP_ERR_INVALID_STATE;
+    *http_status_out = 0;
+    *response_json_out = NULL;
+    char url[TECLA_GATEWAY_API_URL_CAPACITY];
+    if (tecla_gateway_api_url_build(network_settings.api_base_url, path,
+            url, sizeof(url)) != TECLA_GATEWAY_URL_OK) return ESP_ERR_INVALID_ARG;
+    gateway_manifest_http_body_t response = {0};
+    response.body = calloc(1U, GATEWAY_COMMAND_RESPONSE_CAPACITY);
+    if (response.body == NULL) return ESP_ERR_NO_MEM;
+    response.capacity = GATEWAY_COMMAND_RESPONSE_CAPACITY;
+    char gateway_id_header[16];
+    (void)snprintf(gateway_id_header, sizeof(gateway_id_header), "%lu",
+                   (unsigned long)TECLA_GATEWAY_SQL_ID);
+    const esp_http_client_config_t config = {
+        .url = url,
+        .method = method,
+        .timeout_ms = GATEWAY_COMMAND_HTTP_TIMEOUT_MS,
+        .event_handler = recibir_manifest_http,
+        .user_data = &response,
+    };
+    esp_http_client_handle_t client = esp_http_client_init(&config);
+    if (client == NULL) {
+        free(response.body);
+        return ESP_FAIL;
+    }
+    esp_http_client_set_header(client, "X-Gateway-Id", gateway_id_header);
+    esp_http_client_set_header(client, "X-Gateway-Key", TECLA_GATEWAY_API_KEY);
+    if (method == HTTP_METHOD_POST) {
+        if (request_body == NULL) {
+            esp_http_client_cleanup(client);
+            free(response.body);
+            return ESP_ERR_INVALID_ARG;
+        }
+        esp_http_client_set_header(client, "Content-Type", "application/json");
+        esp_http_client_set_post_field(client, request_body,
+                                       (int)strlen(request_body));
+    }
+    esp_err_t err = esp_http_client_perform(client);
+    if (err == ESP_OK) *http_status_out = esp_http_client_get_status_code(client);
+    esp_http_client_cleanup(client);
+    if (err == ESP_OK && response.overflow) err = ESP_ERR_INVALID_SIZE;
+    if (err == ESP_OK && response.length > 0U) {
+        *response_json_out = cJSON_ParseWithLength(response.body, response.length);
+        if (*response_json_out == NULL) err = ESP_ERR_INVALID_RESPONSE;
+    }
+    free(response.body);
+    return err;
+}
+
+static esp_err_t gateway_command_api_poll_pending(void)
+{
+    int status = 0;
+    cJSON *response = NULL;
+    const esp_err_t err = gateway_command_http_json(HTTP_METHOD_GET,
+        "/gateway/v1/commands/pending", NULL, &status, &response);
+    if (err != ESP_OK) return err;
+    if (status != 200 || !cJSON_IsArray(response)) {
+        cJSON_Delete(response);
+        return ESP_ERR_INVALID_RESPONSE;
+    }
+    esp_err_t overall = ESP_OK;
+    cJSON *item = NULL;
+    cJSON_ArrayForEach(item, response) {
+        cJSON *type = cJSON_GetObjectItemCaseSensitive(item, "tipo");
+        if (!cJSON_IsString(type) || type->valuestring == NULL ||
+            strcmp(type->valuestring, "CONFIGURAR_NODO") != 0) {
+            ESP_LOGW(TAG, "Comando API no compatible con el firmware v3; se conserva en servidor");
+            overall = ESP_ERR_NOT_SUPPORTED;
+            continue;
+        }
+        tecla_gateway_command_t command = {0};
+        uint32_t queue_sequence = 0U;
+        if (!command_from_api_json(item, &command)) {
+            ESP_LOGE(TAG, "DTO CONFIGURAR_NODO inválido; no se guarda ni envía");
+            overall = ESP_ERR_INVALID_RESPONSE;
+            continue;
+        }
+        const esp_err_t enqueue = tecla_gateway_command_queue_enqueue(
+            &command, &queue_sequence);
+        if (enqueue != ESP_OK) {
+            ESP_LOGW(TAG, "No se pudo persistir comando %lu en la FIFO NVS (%s)",
+                (unsigned long)command.firmware_node_id, esp_err_to_name(enqueue));
+            overall = enqueue;
+            continue;
+        }
+        ESP_LOGI(TAG, "Comando %lu del nodo %lu guardado/reconocido en FIFO NVS (secuencia local %lu)",
+            (unsigned long)queue_sequence,
+            (unsigned long)command.firmware_node_id,
+            (unsigned long)queue_sequence);
+    }
+    cJSON_Delete(response);
+    return overall;
+}
+
+typedef struct {
+    char estado[32];
+    char result_status[16];
+    char ack_stage[24];
+    bool assignment_active;
+    uint32_t ttl_remaining_seconds;
+    bool node_result_present;
+    uint8_t node_boot_id[TECLA_GATEWAY_COMMAND_ID_BYTES];
+    uint32_t node_sequence;
+    uint32_t config_revision_applied;
+    bool result_unknown_final;
+    bool gateway_queue_terminal;
+    bool remove_reported;
+    uint64_t expired_at_epoch_s;
+} gateway_command_remote_status_t;
+
+static bool gateway_command_parse_status(cJSON *json,
+    const tecla_gateway_command_t *command,
+    gateway_command_remote_status_t *status_out)
+{
+    if (!cJSON_IsObject(json) || command == NULL || status_out == NULL) return false;
+    uint8_t response_id[16] = {0U};
+    if (!uuid_from_json(cJSON_GetObjectItemCaseSensitive(json, "command_id"),
+                        response_id) ||
+        memcmp(response_id, command->command_id, sizeof(response_id)) != 0) return false;
+    uint32_t firmware_id = 0U;
+    uint32_t expected = 0U;
+    uint32_t target = 0U;
+    if (!json_u32(cJSON_GetObjectItemCaseSensitive(json, "firmware_node_id"),
+                  false, &firmware_id) || firmware_id != command->firmware_node_id ||
+        !json_u32(cJSON_GetObjectItemCaseSensitive(json,
+                  "command_config_revision_expected"), true, &expected) ||
+        expected != command->config_revision_expected ||
+        !json_u32(cJSON_GetObjectItemCaseSensitive(json,
+                  "command_config_revision_target"), false, &target) ||
+        target != command->config_revision_target) return false;
+
+    gateway_command_remote_status_t status = {0};
+    bool assignment_active = false;
+    if (!json_text_copy(cJSON_GetObjectItemCaseSensitive(json, "estado"),
+                        status.estado, sizeof(status.estado)) ||
+        !json_text_copy(cJSON_GetObjectItemCaseSensitive(json, "result_status"),
+                        status.result_status, sizeof(status.result_status)) ||
+        !json_text_copy(cJSON_GetObjectItemCaseSensitive(json, "ack_stage"),
+                        status.ack_stage, sizeof(status.ack_stage)) ||
+        !json_bool(cJSON_GetObjectItemCaseSensitive(json, "assignment_active"),
+                   &assignment_active) ||
+        !json_u32(cJSON_GetObjectItemCaseSensitive(json,
+                   "ttl_remaining_seconds"), true,
+                   &status.ttl_remaining_seconds)) return false;
+    status.assignment_active = assignment_active;
+    cJSON *boot_field = cJSON_GetObjectItemCaseSensitive(json, "last_boot_id");
+    cJSON *seq_field = cJSON_GetObjectItemCaseSensitive(json, "last_seq");
+    const bool has_boot = boot_field != NULL && !cJSON_IsNull(boot_field);
+    const bool has_seq = seq_field != NULL && !cJSON_IsNull(seq_field);
+    if (has_boot != has_seq) return false;
+    if (has_boot) {
+        if (!uuid_from_json(boot_field, status.node_boot_id) ||
+            !json_u32(seq_field, true, &status.node_sequence) ||
+            status.node_sequence == UINT32_MAX) return false;
+        status.node_result_present = true;
+    }
+    cJSON *applied_field = cJSON_GetObjectItemCaseSensitive(
+        json, "applied_config_revision");
+    if (applied_field != NULL && !cJSON_IsNull(applied_field) &&
+        !json_u32(applied_field, true, &status.config_revision_applied)) return false;
+    if ((strcmp(status.estado, "APLICADO_NODO") == 0 ||
+         strcmp(status.estado, "RECHAZADO_NODO") == 0) &&
+        !status.node_result_present) return false;
+    cJSON *field = cJSON_GetObjectItemCaseSensitive(json, "result_unknown_final");
+    if (field != NULL && !json_bool(field, &status.result_unknown_final)) return false;
+    field = cJSON_GetObjectItemCaseSensitive(json, "gateway_queue_terminal");
+    if (field != NULL && !json_bool(field, &status.gateway_queue_terminal)) return false;
+    field = cJSON_GetObjectItemCaseSensitive(json, "remove_reported");
+    if (field != NULL && !json_bool(field, &status.remove_reported)) return false;
+    cJSON *expired = cJSON_GetObjectItemCaseSensitive(json, "expired_at");
+    if (expired != NULL && !cJSON_IsNull(expired) &&
+        !api_utc_epoch_seconds(expired, &status.expired_at_epoch_s)) return false;
+    *status_out = status;
+    return true;
+}
+
+static esp_err_t gateway_command_api_get_status(
+    const tecla_gateway_command_t *command,
+    gateway_command_remote_status_t *status_out)
+{
+    if (command == NULL || status_out == NULL) return ESP_ERR_INVALID_ARG;
+    char command_id[37];
+    char path[96];
+    uuid_to_text(command->command_id, command_id);
+    const int written = snprintf(path, sizeof(path),
+        "/gateway/v1/commands/%s/status", command_id);
+    if (written <= 0 || (size_t)written >= sizeof(path)) return ESP_ERR_INVALID_SIZE;
+    int status_code = 0;
+    cJSON *response = NULL;
+    const esp_err_t err = gateway_command_http_json(HTTP_METHOD_GET, path,
+        NULL, &status_code, &response);
+    if (err != ESP_OK) return err;
+    const bool valid = status_code == 200 &&
+        gateway_command_parse_status(response, command, status_out);
+    cJSON_Delete(response);
+    return valid ? ESP_OK : (status_code == 404 ? ESP_ERR_NOT_FOUND : ESP_ERR_INVALID_RESPONSE);
+}
+
+static bool gateway_command_json_matches(cJSON *json,
+                                         const tecla_gateway_command_t *command)
+{
+    uint8_t response_id[16] = {0U};
+    uint32_t firmware_id = 0U;
+    uint32_t expected = 0U;
+    uint32_t target = 0U;
+    return cJSON_IsObject(json) && command != NULL &&
+        uuid_from_json(cJSON_GetObjectItemCaseSensitive(json, "command_id"),
+                       response_id) &&
+        memcmp(response_id, command->command_id, sizeof(response_id)) == 0 &&
+        json_u32(cJSON_GetObjectItemCaseSensitive(json, "firmware_node_id"),
+                 false, &firmware_id) && firmware_id == command->firmware_node_id &&
+        json_u32(cJSON_GetObjectItemCaseSensitive(json,
+                 "command_config_revision_expected"), true, &expected) &&
+        expected == command->config_revision_expected &&
+        json_u32(cJSON_GetObjectItemCaseSensitive(json,
+                 "command_config_revision_target"), false, &target) &&
+        target == command->config_revision_target;
+}
+
+static bool api_command_delivery_lease(
+    const tecla_gateway_command_t *command,
+    uint8_t lease_id_out[TECLA_GATEWAY_COMMAND_ID_BYTES],
+    uint32_t *lease_seconds_out)
+{
+    if (command == NULL || lease_id_out == NULL || lease_seconds_out == NULL)
+        return false;
+    char command_id[37];
+    char path[96];
+    uuid_to_text(command->command_id, command_id);
+    const int path_length = snprintf(path, sizeof(path),
+        "/gateway/v1/commands/%s/lease", command_id);
+    if (path_length <= 0 || (size_t)path_length >= sizeof(path)) return false;
+    int http_status = 0;
+    cJSON *response = NULL;
+    const esp_err_t err = gateway_command_http_json(HTTP_METHOD_POST, path,
+        "{}", &http_status, &response);
+    if (err != ESP_OK || http_status != 200 ||
+        !gateway_command_json_matches(response, command)) {
+        cJSON_Delete(response);
+        return false;
+    }
+    uint8_t lease_id[16] = {0U};
+    uint32_t lease_seconds = 0U;
+    const bool valid = uuid_from_json(cJSON_GetObjectItemCaseSensitive(response,
+            "delivery_lease_id"), lease_id) &&
+        json_u32(cJSON_GetObjectItemCaseSensitive(response,
+            "lease_seconds_remaining"), false, &lease_seconds) &&
+        lease_seconds <= (TECLA_GATEWAY_COMMAND_LEASE_MAX_MS / 1000U);
+    cJSON_Delete(response);
+    if (!valid) return false;
+    memcpy(lease_id_out, lease_id, sizeof(lease_id));
+    *lease_seconds_out = lease_seconds;
+    return true;
+}
+
+static bool api_command_dispatch_authorization(
+    const tecla_gateway_command_t *command,
+    const uint8_t lease_id[TECLA_GATEWAY_COMMAND_ID_BYTES],
+    uint64_t now_monotonic_ms,
+    tecla_gateway_dispatch_authorization_t *authorization_out)
+{
+    if (command == NULL || lease_id == NULL || authorization_out == NULL)
+        return false;
+    char command_id[37];
+    char lease_text[37];
+    char path[100];
+    uuid_to_text(command->command_id, command_id);
+    uuid_to_text(lease_id, lease_text);
+    const int path_length = snprintf(path, sizeof(path),
+        "/gateway/v1/commands/%s/dispatch", command_id);
+    if (path_length <= 0 || (size_t)path_length >= sizeof(path)) return false;
+    cJSON *body = cJSON_CreateObject();
+    if (body == NULL) return false;
+    cJSON_AddStringToObject(body, "delivery_lease_id", lease_text);
+    char *body_text = cJSON_PrintUnformatted(body);
+    cJSON_Delete(body);
+    if (body_text == NULL) return false;
+
+    int http_status = 0;
+    cJSON *response = NULL;
+    const esp_err_t err = gateway_command_http_json(HTTP_METHOD_POST, path,
+        body_text, &http_status, &response);
+    cJSON_free(body_text);
+    if (err != ESP_OK || http_status != 200 ||
+        !gateway_command_json_matches(response, command)) {
+        cJSON_Delete(response);
+        return false;
+    }
+
+    bool delivery_authorized = false;
+    uint32_t radio_budget = 0U;
+    uint32_t attempts = 0U;
+    uint32_t lease_seconds = 0U;
+    uint8_t response_lease_id[16] = {0U};
+    const bool valid = json_bool(cJSON_GetObjectItemCaseSensitive(response,
+            "delivery_authorized"), &delivery_authorized) &&
+        delivery_authorized &&
+        json_u32(cJSON_GetObjectItemCaseSensitive(response,
+            "radio_send_budget"), false, &radio_budget) && radio_budget == 1U &&
+        json_u32(cJSON_GetObjectItemCaseSensitive(response,
+            "delivery_attempts"), false, &attempts) &&
+        attempts > command->attempts &&
+        json_u32(cJSON_GetObjectItemCaseSensitive(response,
+            "lease_seconds_remaining"), false, &lease_seconds) &&
+        lease_seconds <= (TECLA_GATEWAY_COMMAND_LEASE_MAX_MS / 1000U) &&
+        uuid_from_json(cJSON_GetObjectItemCaseSensitive(response,
+            "delivery_lease_id"), response_lease_id) &&
+        memcmp(response_lease_id, lease_id, sizeof(lease_id)) == 0;
+    if (valid) {
+        tecla_gateway_dispatch_authorization_t authorization = {0};
+        memcpy(authorization.command_id, command->command_id,
+               sizeof(authorization.command_id));
+        memcpy(authorization.delivery_lease_id, lease_id,
+               sizeof(authorization.delivery_lease_id));
+        authorization.firmware_node_id = command->firmware_node_id;
+        authorization.config_revision_expected = command->config_revision_expected;
+        authorization.config_revision_target = command->config_revision_target;
+        authorization.delivery_attempts = attempts;
+        authorization.radio_send_budget = (uint8_t)radio_budget;
+        authorization.delivery_authorized = delivery_authorized;
+        authorization.deadline_monotonic_ms = now_monotonic_ms +
+            (uint64_t)lease_seconds * 1000U;
+        *authorization_out = authorization;
+    }
+    cJSON_Delete(response);
+    return valid;
+}
+
+typedef enum {
+    GATEWAY_COMMAND_HTTP_ACK_RECEIVED = 1,
+    GATEWAY_COMMAND_HTTP_ACK_APPLIED = 2,
+    GATEWAY_COMMAND_HTTP_ACK_REJECTED = 3,
+    GATEWAY_COMMAND_HTTP_ACK_UNKNOWN = 4
+} gateway_command_http_ack_stage_t;
+
+static bool gateway_command_api_post_ack(
+    const tecla_gateway_command_t *command,
+    gateway_command_http_ack_stage_t stage,
+    int *http_status_out,
+    cJSON **response_json_out)
+{
+    if (command == NULL || http_status_out == NULL || response_json_out == NULL)
+        return false;
+    char command_id[37];
+    char path[96];
+    uuid_to_text(command->command_id, command_id);
+    const int path_length = snprintf(path, sizeof(path),
+        "/gateway/v1/commands/%s/ack", command_id);
+    if (path_length <= 0 || (size_t)path_length >= sizeof(path)) return false;
+    cJSON *body = cJSON_CreateObject();
+    if (body == NULL) return false;
+    const char *stage_name = stage == GATEWAY_COMMAND_HTTP_ACK_RECEIVED ? "RECEIVED" :
+        stage == GATEWAY_COMMAND_HTTP_ACK_APPLIED ? "APPLIED" :
+        stage == GATEWAY_COMMAND_HTTP_ACK_REJECTED ? "REJECTED" :
+        "NO_CONFIRMATION_UNKNOWN";
+    cJSON_AddStringToObject(body, "stage", stage_name);
+    cJSON_AddNumberToObject(body, "firmware_node_id", command->firmware_node_id);
+    cJSON_AddNumberToObject(body, "command_config_revision_expected",
+                            command->config_revision_expected);
+    if (stage != GATEWAY_COMMAND_HTTP_ACK_UNKNOWN) {
+        char boot_id[37];
+        uuid_to_text(command->node_boot_id, boot_id);
+        cJSON_AddStringToObject(body, "boot_id", boot_id);
+        cJSON_AddNumberToObject(body, "seq", command->node_sequence);
+        if (stage == GATEWAY_COMMAND_HTTP_ACK_APPLIED)
+            cJSON_AddNumberToObject(body, "command_config_revision_applied",
+                                    command->config_revision_applied);
+        if (stage == GATEWAY_COMMAND_HTTP_ACK_REJECTED) {
+            char message[64];
+            const char *reason_name = "UNKNOWN";
+            switch (command->result_code) {
+            case 4U: reason_name = "MANIFEST_MISMATCH"; break;
+            case 6U: reason_name = "CONFIG_REVISION_MISMATCH"; break;
+            case 7U: reason_name = "UNSUPPORTED_SLOT"; break;
+            case 10U: reason_name = "INVALID_STATE"; break;
+            case 13U: reason_name = "COMMAND_ID_CONFLICT"; break;
+            case 14U: reason_name = "PERSISTENCE_FAILURE"; break;
+            default: break;
+            }
+            (void)snprintf(message, sizeof(message), "wire-v3 reason=%s code=%u",
+                reason_name, (unsigned)command->result_code);
+            cJSON_AddStringToObject(body, "message", message);
+        }
+    } else {
+        uint8_t boot_bits = 0U;
+        for (size_t i = 0U; i < sizeof(command->node_boot_id); ++i)
+            boot_bits |= command->node_boot_id[i];
+        if (boot_bits != 0U) {
+            char boot_id[37];
+            uuid_to_text(command->node_boot_id, boot_id);
+            cJSON_AddStringToObject(body, "boot_id", boot_id);
+            cJSON_AddNumberToObject(body, "seq", command->node_sequence);
+        }
+    }
+    char *body_text = cJSON_PrintUnformatted(body);
+    cJSON_Delete(body);
+    if (body_text == NULL) return false;
+    cJSON *response = NULL;
+    const esp_err_t err = gateway_command_http_json(HTTP_METHOD_POST, path,
+        body_text, http_status_out, &response);
+    cJSON_free(body_text);
+    if (err != ESP_OK) {
+        cJSON_Delete(response);
+        return false;
+    }
+    *response_json_out = response;
+    return true;
+}
+
+static bool gateway_command_unknown_ack_parse(cJSON *json,
+    const tecla_gateway_command_t *command,
+    tecla_gateway_unknown_server_ack_t *ack_out)
+{
+    if (!cJSON_IsObject(json) || command == NULL || ack_out == NULL ||
+        !gateway_command_json_matches(json, command)) return false;
+    cJSON *result_status = cJSON_GetObjectItemCaseSensitive(json, "result_status");
+    cJSON *ack_stage = cJSON_GetObjectItemCaseSensitive(json, "ack_stage");
+    bool gateway_terminal = false;
+    bool remove_reported = false;
+    uint64_t expired_epoch = 0U;
+    if (!cJSON_IsString(result_status) || result_status->valuestring == NULL ||
+        strcmp(result_status->valuestring, "UNKNOWN") != 0 ||
+        !cJSON_IsString(ack_stage) || ack_stage->valuestring == NULL ||
+        strcmp(ack_stage->valuestring, "UNKNOWN_CONFIRMED") != 0 ||
+        !json_bool(cJSON_GetObjectItemCaseSensitive(json, "gateway_queue_terminal"),
+                   &gateway_terminal) ||
+        !json_bool(cJSON_GetObjectItemCaseSensitive(json, "remove_reported"),
+                   &remove_reported) || !gateway_terminal || !remove_reported ||
+        !api_utc_epoch_seconds(cJSON_GetObjectItemCaseSensitive(json, "expired_at"),
+                               &expired_epoch)) return false;
+    memset(ack_out, 0, sizeof(*ack_out));
+    memcpy(ack_out->command_id, command->command_id, sizeof(ack_out->command_id));
+    ack_out->firmware_node_id = command->firmware_node_id;
+    ack_out->config_revision_expected = command->config_revision_expected;
+    ack_out->config_revision_target = command->config_revision_target;
+    ack_out->result_status = TECLA_GATEWAY_RESULT_STATUS_UNKNOWN;
+    ack_out->ack_stage = TECLA_GATEWAY_ACK_STAGE_UNKNOWN_CONFIRMED;
+    ack_out->gateway_queue_terminal = gateway_terminal;
+    ack_out->remove_reported = remove_reported;
+    ack_out->expired_at_epoch_s = expired_epoch;
+    return true;
+}
+
+static esp_err_t gateway_command_api_report_unknown(
+    const tecla_gateway_command_t *command,
+    const gateway_command_remote_status_t *remote_status)
+{
+    if (command == NULL || remote_status == NULL ||
+        strcmp(remote_status->estado, "SIN_CONFIRMACION") != 0 ||
+        remote_status->expired_at_epoch_s == 0U) return ESP_ERR_INVALID_STATE;
+    tecla_gateway_server_unknown_t server_unknown = {0};
+    memcpy(server_unknown.command_id, command->command_id,
+           sizeof(server_unknown.command_id));
+    server_unknown.firmware_node_id = command->firmware_node_id;
+    server_unknown.config_revision_expected = command->config_revision_expected;
+    server_unknown.config_revision_target = command->config_revision_target;
+    server_unknown.expired_at_epoch_s = remote_status->expired_at_epoch_s;
+    server_unknown.server_reports_unknown = true;
+    esp_err_t err = tecla_gateway_command_queue_mark_server_unknown(
+        command->queue_sequence, &server_unknown);
+    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) return err;
+
+    int http_status = 0;
+    cJSON *response = NULL;
+    if (!gateway_command_api_post_ack(command, GATEWAY_COMMAND_HTTP_ACK_UNKNOWN,
+            &http_status, &response)) return ESP_FAIL;
+    tecla_gateway_unknown_server_ack_t ack = {0};
+    bool confirmed = http_status == 200 &&
+        gateway_command_unknown_ack_parse(response, command, &ack);
+    bool final = false;
+    if (http_status == 410) {
+        cJSON *late_expired = cJSON_GetObjectItemCaseSensitive(response,
+                                                               "late_ack_window_expired");
+        bool late_flag = false;
+        bool gateway_terminal = false;
+        bool remove_reported = false;
+        cJSON *result_status = cJSON_GetObjectItemCaseSensitive(response,
+                                                                "result_status");
+        final = json_bool(late_expired, &late_flag) && late_flag &&
+            json_bool(cJSON_GetObjectItemCaseSensitive(response,
+                "gateway_queue_terminal"), &gateway_terminal) && gateway_terminal &&
+            json_bool(cJSON_GetObjectItemCaseSensitive(response,
+                "remove_reported"), &remove_reported) && remove_reported &&
+            cJSON_IsString(result_status) && result_status->valuestring != NULL &&
+            strcmp(result_status->valuestring, "UNKNOWN") == 0;
+        if (final) {
+            memcpy(ack.command_id, command->command_id, sizeof(ack.command_id));
+            ack.firmware_node_id = command->firmware_node_id;
+            ack.config_revision_expected = command->config_revision_expected;
+            ack.config_revision_target = command->config_revision_target;
+            ack.result_status = TECLA_GATEWAY_RESULT_STATUS_UNKNOWN;
+            ack.ack_stage = TECLA_GATEWAY_ACK_STAGE_UNKNOWN_CONFIRMED;
+            ack.gateway_queue_terminal = true;
+            ack.remove_reported = true;
+            ack.expired_at_epoch_s = remote_status->expired_at_epoch_s;
+            confirmed = true;
+        }
+    }
+    cJSON_Delete(response);
+    if (!confirmed) return ESP_ERR_INVALID_RESPONSE;
+    err = tecla_gateway_command_queue_release_unknown(command->queue_sequence,
+                                                       &ack);
+    if (err != ESP_OK) return err;
+    if (final) {
+        const tecla_gateway_unknown_final_server_ack_t final_ack = {
+            .command_id = {0U},
+            .firmware_node_id = command->firmware_node_id,
+            .config_revision_expected = command->config_revision_expected,
+            .config_revision_target = command->config_revision_target,
+            .result_unknown_final = true,
+            .remove_reported = true,
+        };
+        tecla_gateway_unknown_final_server_ack_t mutable_final_ack = final_ack;
+        memcpy(mutable_final_ack.command_id, command->command_id,
+               sizeof(mutable_final_ack.command_id));
+        err = tecla_gateway_command_queue_finalize_unknown_deadletter(
+            &mutable_final_ack);
+    }
+    return err;
+}
+
+static esp_err_t gateway_command_api_report_result(
+    const tecla_gateway_command_t *command)
+{
+    if (command == NULL) return ESP_ERR_INVALID_ARG;
+    if (command->state == TECLA_GATEWAY_CMD_RECEIVED_NODE)
+    {
+        int http_status = 0;
+        cJSON *response = NULL;
+        const bool posted = gateway_command_api_post_ack(command,
+            GATEWAY_COMMAND_HTTP_ACK_RECEIVED, &http_status, &response);
+        cJSON_Delete(response);
+        return posted && http_status == 200 ? ESP_OK : ESP_FAIL;
+    }
+    if (command->state != TECLA_GATEWAY_CMD_APPLIED &&
+        command->state != TECLA_GATEWAY_CMD_REJECTED) return ESP_ERR_INVALID_STATE;
+
+    /* Reconcile lost responses first. Never synthesize a RECEIVED ACK from the
+     * terminal ACK's boot/sequence; APPLIED/REJECTED is reported as observed. */
+    gateway_command_remote_status_t remote = {0};
+    esp_err_t err = gateway_command_api_get_status(command, &remote);
+    if (err != ESP_OK) return err;
+    const char *wanted_state = command->state == TECLA_GATEWAY_CMD_APPLIED
+        ? "APLICADO_NODO" : "RECHAZADO_NODO";
+    const char *wanted_result = command->state == TECLA_GATEWAY_CMD_APPLIED
+        ? "APPLIED" : "REJECTED";
+    const char *wanted_stage = command->state == TECLA_GATEWAY_CMD_APPLIED
+        ? "APPLIED" : "REJECTED";
+    if (strcmp(remote.estado, wanted_state) == 0 &&
+        strcmp(remote.result_status, wanted_result) == 0 &&
+        strcmp(remote.ack_stage, wanted_stage) == 0 &&
+        remote.node_result_present &&
+        remote.node_sequence == command->node_sequence &&
+        memcmp(remote.node_boot_id, command->node_boot_id,
+               sizeof(command->node_boot_id)) == 0 &&
+        remote.config_revision_applied == command->config_revision_applied) {
+        return tecla_gateway_command_queue_remove_reported(command->queue_sequence);
+    }
+    if (remote.result_unknown_final && remote.gateway_queue_terminal &&
+        remote.remove_reported &&
+        strcmp(remote.estado, "SIN_CONFIRMACION") == 0 &&
+        strcmp(remote.result_status, "UNKNOWN") == 0) {
+        return tecla_gateway_command_queue_remove_reported(command->queue_sequence);
+    }
+
+    if (strcmp(remote.estado, "RECIBIDO_NODO") != 0 &&
+        strcmp(remote.estado, "RECIBIDO_GATEWAY") != 0 &&
+        strcmp(remote.estado, "ENTREGADO") != 0 &&
+        strcmp(remote.estado, "SIN_CONFIRMACION") != 0) return ESP_ERR_INVALID_STATE;
+
+    int http_status = 0;
+    cJSON *response = NULL;
+    const gateway_command_http_ack_stage_t stage =
+        command->state == TECLA_GATEWAY_CMD_APPLIED
+            ? GATEWAY_COMMAND_HTTP_ACK_APPLIED
+            : GATEWAY_COMMAND_HTTP_ACK_REJECTED;
+    if (!gateway_command_api_post_ack(command, stage, &http_status, &response))
+        return ESP_FAIL;
+    if (http_status == 410 && cJSON_IsObject(response)) {
+        bool final_unknown = false;
+        bool queue_terminal = false;
+        bool remove_reported = false;
+        const bool final_ack =
+            json_bool(cJSON_GetObjectItemCaseSensitive(response,
+                       "late_ack_window_expired"), &final_unknown) &&
+            json_bool(cJSON_GetObjectItemCaseSensitive(response,
+                       "gateway_queue_terminal"), &queue_terminal) &&
+            json_bool(cJSON_GetObjectItemCaseSensitive(response,
+                       "remove_reported"), &remove_reported) &&
+            final_unknown && queue_terminal && remove_reported;
+        cJSON_Delete(response);
+        if (final_ack)
+            return tecla_gateway_command_queue_remove_reported(
+                command->queue_sequence);
+        return ESP_ERR_INVALID_RESPONSE;
+    }
+    cJSON_Delete(response);
+    if (http_status != 200) return ESP_ERR_INVALID_RESPONSE;
+    return tecla_gateway_command_queue_remove_reported(command->queue_sequence);
+}
+
+static esp_err_t gateway_command_reconcile_terminal_status(
+    const tecla_gateway_command_t *command,
+    const gateway_command_remote_status_t *remote_status)
+{
+    if (command == NULL || remote_status == NULL ||
+        !remote_status->node_result_present) return ESP_ERR_INVALID_ARG;
+
+    tecla_gateway_command_state_t state;
+    if (strcmp(remote_status->estado, "APLICADO_NODO") == 0 &&
+        strcmp(remote_status->result_status, "APPLIED") == 0 &&
+        strcmp(remote_status->ack_stage, "APPLIED") == 0 &&
+        remote_status->config_revision_applied == command->config_revision_target) {
+        state = TECLA_GATEWAY_CMD_APPLIED;
+    } else if (strcmp(remote_status->estado, "RECHAZADO_NODO") == 0 &&
+               strcmp(remote_status->result_status, "REJECTED") == 0 &&
+               strcmp(remote_status->ack_stage, "REJECTED") == 0) {
+        state = TECLA_GATEWAY_CMD_REJECTED;
+    } else {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    tecla_gateway_server_terminal_result_t result = {0};
+    memcpy(result.command_id, command->command_id, sizeof(result.command_id));
+    memcpy(result.node_boot_id, remote_status->node_boot_id,
+           sizeof(result.node_boot_id));
+    result.firmware_node_id = command->firmware_node_id;
+    result.config_revision_expected = command->config_revision_expected;
+    result.config_revision_target = command->config_revision_target;
+    result.config_revision_applied = remote_status->config_revision_applied;
+    result.node_sequence = remote_status->node_sequence;
+    result.state = state;
+
+    const esp_err_t reconcile_err =
+        tecla_gateway_command_queue_reconcile_server_result(
+            command->queue_sequence, &result);
+    if (reconcile_err != ESP_OK) return reconcile_err;
+    return tecla_gateway_command_queue_remove_reported(command->queue_sequence);
+}
+
+static esp_err_t gateway_command_api_report_unknown_if_due(
+    const tecla_gateway_command_t *command)
+{
+    gateway_command_remote_status_t remote_status = {0};
+    const esp_err_t status_err = gateway_command_api_get_status(command,
+                                                                 &remote_status);
+    if (status_err != ESP_OK) return status_err;
+    const esp_err_t terminal_err =
+        gateway_command_reconcile_terminal_status(command, &remote_status);
+    if (terminal_err == ESP_OK) return ESP_OK;
+    if (terminal_err != ESP_ERR_INVALID_STATE) return terminal_err;
+    if (strcmp(remote_status.estado, "SIN_CONFIRMACION") != 0 ||
+        strcmp(remote_status.result_status, "UNKNOWN") != 0 ||
+        remote_status.expired_at_epoch_s == 0U) return ESP_ERR_INVALID_STATE;
+    return gateway_command_api_report_unknown(command, &remote_status);
+}
+
+static esp_err_t gateway_command_report_queue(void)
+{
+    tecla_gateway_command_t command = {0};
+    esp_err_t err = tecla_gateway_command_queue_peek(&command);
+    if (err == ESP_OK) {
+        if (command.state == TECLA_GATEWAY_CMD_APPLIED ||
+            command.state == TECLA_GATEWAY_CMD_REJECTED) {
+            err = gateway_command_api_report_result(&command);
+        } else if (command.state == TECLA_GATEWAY_CMD_NO_CONFIRMATION_UNKNOWN) {
+            err = gateway_command_api_report_unknown_if_due(&command);
+        } else if (command.state == TECLA_GATEWAY_CMD_RECEIVED_NODE) {
+            static uint8_t received_reported_command[16];
+            static uint8_t received_reported_boot[16];
+            static uint32_t received_reported_seq;
+            static bool received_reported_valid;
+            const bool already_reported = received_reported_valid &&
+                memcmp(received_reported_command, command.command_id, 16U) == 0 &&
+                memcmp(received_reported_boot, command.node_boot_id, 16U) == 0 &&
+                received_reported_seq == command.node_sequence;
+            if (!already_reported) {
+                int http_status = 0;
+                cJSON *response = NULL;
+                if (gateway_command_api_post_ack(&command,
+                        GATEWAY_COMMAND_HTTP_ACK_RECEIVED,
+                        &http_status, &response) && http_status == 200) {
+                    memcpy(received_reported_command, command.command_id, 16U);
+                    memcpy(received_reported_boot, command.node_boot_id, 16U);
+                    received_reported_seq = command.node_sequence;
+                    received_reported_valid = true;
+                } else {
+                    err = ESP_FAIL;
+                }
+                cJSON_Delete(response);
+            }
+            if (err == ESP_OK) {
+                err = gateway_command_api_report_unknown_if_due(&command);
+            }
+        } else if (command.state == TECLA_GATEWAY_CMD_RECEIVED_GATEWAY ||
+                   command.state == TECLA_GATEWAY_CMD_WAITING_NODE_ACK) {
+            err = gateway_command_api_report_unknown_if_due(&command);
+        }
+        if (err != ESP_OK && err != ESP_ERR_INVALID_STATE && err != ESP_ERR_NOT_FOUND)
+            ESP_LOGW(TAG, "No se pudo reconciliar comando %lu con la API (%s); se conserva en NVS",
+                (unsigned long)command.queue_sequence, esp_err_to_name(err));
+    } else if (err != ESP_ERR_NOT_FOUND) {
+        ESP_LOGW(TAG, "No se pudo leer la cabeza de la FIFO de comandos (%s)",
+                 esp_err_to_name(err));
+    }
+
+    uint8_t deadletter_count = 0U;
+    if (tecla_gateway_command_queue_get_deadletter_count(&deadletter_count) != ESP_OK)
+        return err;
+    for (uint8_t i = 0U; i < deadletter_count; ++i) {
+        memset(&command, 0, sizeof(command));
+        if (tecla_gateway_command_queue_peek_deadletter(i, &command) != ESP_OK) continue;
+        if (command.state == TECLA_GATEWAY_CMD_APPLIED ||
+            command.state == TECLA_GATEWAY_CMD_REJECTED) {
+            const esp_err_t report_err = gateway_command_api_report_result(&command);
+            if (report_err != ESP_OK)
+                ESP_LOGW(TAG, "ACK terminal tardío %lu sigue retenido localmente (%s)",
+                    (unsigned long)command.queue_sequence, esp_err_to_name(report_err));
+        } else if (command.state == TECLA_GATEWAY_CMD_UNKNOWN_CONFIRMED) {
+            gateway_command_remote_status_t remote_status = {0};
+            const esp_err_t status_err = gateway_command_api_get_status(
+                &command, &remote_status);
+            if (status_err == ESP_OK) {
+                const esp_err_t terminal_err =
+                    gateway_command_reconcile_terminal_status(&command,
+                                                               &remote_status);
+                if (terminal_err == ESP_OK) continue;
+                if (terminal_err != ESP_ERR_INVALID_STATE)
+                    ESP_LOGW(TAG, "No se pudo reconciliar resultado tardío %lu (%s)",
+                        (unsigned long)command.queue_sequence,
+                        esp_err_to_name(terminal_err));
+            }
+            if (status_err == ESP_OK && remote_status.result_unknown_final &&
+                remote_status.gateway_queue_terminal && remote_status.remove_reported) {
+                const tecla_gateway_unknown_final_server_ack_t final_ack = {
+                    .firmware_node_id = command.firmware_node_id,
+                    .config_revision_expected = command.config_revision_expected,
+                    .config_revision_target = command.config_revision_target,
+                    .result_unknown_final = true,
+                    .remove_reported = true,
+                };
+                tecla_gateway_unknown_final_server_ack_t mutable_final_ack = final_ack;
+                memcpy(mutable_final_ack.command_id, command.command_id,
+                       sizeof(mutable_final_ack.command_id));
+                const esp_err_t final_err =
+                    tecla_gateway_command_queue_finalize_unknown_deadletter(
+                        &mutable_final_ack);
+                if (final_err != ESP_OK)
+                    ESP_LOGW(TAG, "No se pudo retirar tombstone final %lu (%s)",
+                        (unsigned long)command.queue_sequence, esp_err_to_name(final_err));
+            }
+        }
+    }
+    return err;
 }
 
 static uint8_t manifest_sensor_wire_slot(const char *sensor_firmware_id,
@@ -938,6 +1952,8 @@ static void procesar_command_ack_v3(const gateway_v3_rx_item_t *item,
             ESP_LOGI(TAG, "COMMAND_ACK persistido: nodo %lu, etapa %u, seq %lu; pendiente de reporte HTTP durable",
                 (unsigned long)header->firmware_node_id,
                 (unsigned)wire_ack->stage, (unsigned long)header->seq);
+            if (gateway_command_worker_task != NULL)
+                xTaskNotifyGive(gateway_command_worker_task);
         } else {
             ESP_LOGW(TAG, "COMMAND_ACK correlacionado pero no persistido en cola (%s)",
                 esp_err_to_name(err));
@@ -971,6 +1987,352 @@ static void procesar_command_ack_v3(const gateway_v3_rx_item_t *item,
         return;
     }
     ESP_LOGW(TAG, "COMMAND_ACK sin orden activa ni tombstone correlacionado; ignorado");
+}
+
+static bool gateway_command_api_available(void)
+{
+    return gateway_command_storage_ready &&
+        TECLA_GATEWAY_SQL_ID != 0U && TECLA_GATEWAY_API_KEY[0] != '\0' &&
+        network_settings.api_base_url[0] != '\0' && wifi_events != NULL &&
+        (xEventGroupGetBits(wifi_events) & WIFI_CONNECTED_BIT) != 0U;
+}
+
+static bool gateway_command_wake_has_cached_response(
+    const gateway_command_wake_t *wake,
+    const tecla_wire_v3_header_t *header)
+{
+    if (wake == NULL || header == NULL || gateway_v3_mutex == NULL ||
+        xSemaphoreTake(gateway_v3_mutex, pdMS_TO_TICKS(100)) != pdTRUE)
+        return false;
+    bool found = false;
+    for (uint8_t i = 0U; i < gateway_v3_dispatch.binding_count; ++i) {
+        const tecla_wire_v3_binding_t *binding = &gateway_v3_dispatch.bindings[i];
+        const tecla_wire_v3_management_session_t *session =
+            &gateway_v3_dispatch.management[i];
+        if (binding->firmware_node_id == header->firmware_node_id &&
+            memcmp(binding->mac, wake->heartbeat.source_mac,
+                   ESP_NOW_ETH_ALEN) == 0 && session->valid &&
+            session->wake_seq == header->seq &&
+            memcmp(session->boot_id, header->boot_id, sizeof(session->boot_id)) == 0) {
+            found = true;
+            break;
+        }
+    }
+    xSemaphoreGive(gateway_v3_mutex);
+    return found;
+}
+
+static bool gateway_command_finish_management_wake(
+    const gateway_command_wake_t *wake, uint8_t decision_reason)
+{
+    if (wake == NULL || esp_timer_get_time() -
+            (int64_t)wake->heartbeat.captured_monotonic_us >=
+                (int64_t)GATEWAY_COMMAND_WAKE_BUDGET_MS * 1000)
+        return false;
+    tecla_wire_v3_header_t header = {0};
+    tecla_wire_v3_message_t message = {0};
+    if (tecla_wire_v3_decode_typed(wake->heartbeat.frame,
+            wake->heartbeat.frame_len, &header, &message) != TECLA_WIRE_V3_OK ||
+        header.type != TECLA_WIRE_V3_HEARTBEAT) return false;
+
+    uint8_t action = 0U;
+    uint8_t reason = 0U;
+    tecla_wire_v3_dispatch_status_t status = TECLA_WIRE_V3_DISPATCH_INVALID_ARGUMENT;
+    if (gateway_v3_mutex == NULL ||
+        xSemaphoreTake(gateway_v3_mutex, pdMS_TO_TICKS(250)) != pdTRUE)
+        return false;
+    status = tecla_wire_v3_gateway_dispatch_management(&gateway_v3_dispatch,
+        wake->heartbeat.source_mac, wake->heartbeat.frame,
+        wake->heartbeat.frame_len, decision_reason, &action, &reason,
+        enviar_ack_v3, NULL);
+    xSemaphoreGive(gateway_v3_mutex);
+
+    if (status == TECLA_WIRE_V3_DISPATCH_ACCEPTED ||
+        status == TECLA_WIRE_V3_DISPATCH_DUPLICATE) {
+        registrar_rssi_v3(&wake->heartbeat, header.firmware_node_id);
+        const esp_err_t record_err =
+            tecla_gateway_local_server_record_management_instruction(
+                header.firmware_node_id, header.boot_id, header.seq,
+                action, reason, true,
+                wake->heartbeat.captured_monotonic_us);
+        if (record_err != ESP_OK && record_err != ESP_ERR_NOT_FOUND)
+            ESP_LOGW(TAG, "Instrucción local del nodo %lu no se actualizó (%s)",
+                (unsigned long)header.firmware_node_id, esp_err_to_name(record_err));
+        ESP_LOGI(TAG, "Respuesta de gestión al nodo %lu: %s (motivo %u)",
+            (unsigned long)header.firmware_node_id,
+            action == TECLA_WIRE_V3_SAMPLE_REQUEST ? "medir" : "omitir medición",
+            (unsigned)reason);
+        return true;
+    }
+    if (status == TECLA_WIRE_V3_DISPATCH_ACK_TX_FAILED)
+        (void)tecla_gateway_local_server_record_management_instruction(
+            header.firmware_node_id, header.boot_id, header.seq,
+            action, reason, false, wake->heartbeat.captured_monotonic_us);
+    else
+        ESP_LOGW(TAG, "No se respondió al heartbeat del nodo %lu (%u)",
+            (unsigned long)header.firmware_node_id, (unsigned)status);
+    return false;
+}
+
+static bool gateway_command_peek_for_node(uint32_t firmware_node_id,
+                                           tecla_gateway_command_t *command_out)
+{
+    if (firmware_node_id == 0U || command_out == NULL ||
+        !gateway_command_storage_ready) return false;
+    if (tecla_gateway_command_queue_peek(command_out) != ESP_OK) return false;
+    return command_out->firmware_node_id == firmware_node_id;
+}
+
+static void gateway_command_wait_for_node_result(
+    const tecla_gateway_command_t *command, int64_t wake_deadline_us)
+{
+    if (command == NULL) return;
+    for (;;) {
+        tecla_gateway_command_t current = {0};
+        const esp_err_t peek = tecla_gateway_command_queue_peek(&current);
+        if (peek != ESP_OK || current.queue_sequence != command->queue_sequence ||
+            current.state == TECLA_GATEWAY_CMD_APPLIED ||
+            current.state == TECLA_GATEWAY_CMD_REJECTED ||
+            current.state == TECLA_GATEWAY_CMD_NO_CONFIRMATION_UNKNOWN ||
+            current.state == TECLA_GATEWAY_CMD_UNKNOWN_CONFIRMED) return;
+        const int64_t now_us = esp_timer_get_time();
+        if (now_us >= wake_deadline_us) break;
+        const uint32_t remaining_ms =
+            (uint32_t)((wake_deadline_us - now_us + 999) / 1000);
+        const uint32_t wait_ms = remaining_ms < 100U ? remaining_ms : 100U;
+        (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(wait_ms == 0U ? 1U : wait_ms));
+    }
+
+    tecla_gateway_command_t current = {0};
+    if (tecla_gateway_command_queue_peek(&current) == ESP_OK &&
+        current.queue_sequence == command->queue_sequence &&
+        (current.state == TECLA_GATEWAY_CMD_WAITING_NODE_ACK ||
+         current.state == TECLA_GATEWAY_CMD_RECEIVED_NODE)) {
+        const esp_err_t retry = tecla_gateway_command_queue_mark_retry(
+            current.queue_sequence);
+        if (retry != ESP_OK)
+            ESP_LOGW(TAG, "Orden %lu sigue pendiente tras vencer ventana del nodo (%s)",
+                (unsigned long)current.queue_sequence, esp_err_to_name(retry));
+    }
+}
+
+static void gateway_command_handle_wake(const gateway_command_wake_t *wake)
+{
+    if (wake == NULL) return;
+    const int64_t wake_deadline_us = (int64_t)wake->heartbeat.captured_monotonic_us +
+        (int64_t)GATEWAY_COMMAND_WAKE_BUDGET_MS * 1000;
+    tecla_wire_v3_header_t heartbeat_header = {0};
+    tecla_wire_v3_message_t heartbeat_message = {0};
+    if (tecla_wire_v3_decode_typed(wake->heartbeat.frame,
+            wake->heartbeat.frame_len, &heartbeat_header, &heartbeat_message) !=
+            TECLA_WIRE_V3_OK || heartbeat_header.type != TECLA_WIRE_V3_HEARTBEAT)
+        return;
+
+    if (gateway_command_wake_has_cached_response(wake, &heartbeat_header)) {
+        (void)gateway_command_finish_management_wake(wake, wake->decision_reason);
+        return;
+    }
+
+    tecla_gateway_command_t command = {0};
+    if (!gateway_command_peek_for_node(heartbeat_header.firmware_node_id,
+                                       &command)) {
+        (void)gateway_command_finish_management_wake(wake, wake->decision_reason);
+        return;
+    }
+
+    if (command.state == TECLA_GATEWAY_CMD_APPLIED ||
+        command.state == TECLA_GATEWAY_CMD_REJECTED) {
+        (void)gateway_command_api_report_result(&command);
+        (void)gateway_command_finish_management_wake(wake, wake->decision_reason);
+        return;
+    }
+
+    uint8_t management_reason = TECLA_WIRE_V3_REASON_COMMAND_PENDING;
+    if (command.state == TECLA_GATEWAY_CMD_NO_CONFIRMATION_UNKNOWN ||
+        command.state == TECLA_GATEWAY_CMD_UNKNOWN_CONFIRMED) {
+        if (gateway_command_api_available()) {
+            gateway_command_remote_status_t unknown_status = {0};
+            if (gateway_command_api_get_status(&command, &unknown_status) == ESP_OK) {
+                const esp_err_t terminal_err =
+                    gateway_command_reconcile_terminal_status(&command,
+                                                               &unknown_status);
+                if (terminal_err == ESP_ERR_INVALID_STATE &&
+                    strcmp(unknown_status.estado, "SIN_CONFIRMACION") == 0 &&
+                    strcmp(unknown_status.result_status, "UNKNOWN") == 0 &&
+                    command.state == TECLA_GATEWAY_CMD_NO_CONFIRMATION_UNKNOWN) {
+                    (void)gateway_command_api_report_unknown(&command,
+                                                              &unknown_status);
+                }
+            }
+        }
+        (void)gateway_command_finish_management_wake(wake, management_reason);
+        return;
+    }
+    if ((command.state != TECLA_GATEWAY_CMD_RECEIVED_GATEWAY &&
+         command.state != TECLA_GATEWAY_CMD_WAITING_NODE_ACK &&
+         command.state != TECLA_GATEWAY_CMD_RECEIVED_NODE) ||
+        !gateway_command_api_available()) {
+        (void)gateway_command_finish_management_wake(wake, management_reason);
+        return;
+    }
+
+    gateway_command_remote_status_t remote = {0};
+    esp_err_t err = gateway_command_api_get_status(&command, &remote);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "No se pudo revalidar orden %lu antes del despertar (%s)",
+            (unsigned long)command.queue_sequence, esp_err_to_name(err));
+        (void)gateway_command_finish_management_wake(wake, management_reason);
+        return;
+    }
+    if (strcmp(remote.estado, "SIN_CONFIRMACION") == 0 &&
+        strcmp(remote.result_status, "UNKNOWN") == 0) {
+        (void)gateway_command_api_report_unknown(&command, &remote);
+        (void)gateway_command_finish_management_wake(wake, management_reason);
+        return;
+    }
+    if (strcmp(remote.estado, "APLICADO_NODO") == 0 ||
+        strcmp(remote.estado, "RECHAZADO_NODO") == 0) {
+        const esp_err_t reconcile_err =
+            gateway_command_reconcile_terminal_status(&command, &remote);
+        if (reconcile_err != ESP_OK)
+            ESP_LOGW(TAG, "El resultado central de orden %lu no coincide con NVS (%s)",
+                (unsigned long)command.queue_sequence,
+                esp_err_to_name(reconcile_err));
+        (void)gateway_command_finish_management_wake(wake, wake->decision_reason);
+        return;
+    }
+    if (!remote.assignment_active || remote.ttl_remaining_seconds == 0U ||
+        (strcmp(remote.estado, "RECIBIDO_GATEWAY") != 0 &&
+         strcmp(remote.estado, "RECIBIDO_NODO") != 0)) {
+        ESP_LOGW(TAG, "Orden %lu no está asignada/vigente para transmitir (%s)",
+            (unsigned long)command.queue_sequence, remote.estado);
+        (void)gateway_command_finish_management_wake(wake, management_reason);
+        return;
+    }
+
+    if (command.state == TECLA_GATEWAY_CMD_RECEIVED_NODE ||
+        command.state == TECLA_GATEWAY_CMD_WAITING_NODE_ACK) {
+        const esp_err_t retry = tecla_gateway_command_queue_mark_retry(
+            command.queue_sequence);
+        if (retry != ESP_OK) {
+            ESP_LOGW(TAG, "No se puede revalidar orden local %lu (%s)",
+                (unsigned long)command.queue_sequence, esp_err_to_name(retry));
+            (void)gateway_command_finish_management_wake(wake, management_reason);
+            return;
+        }
+        if (tecla_gateway_command_queue_peek(&command) != ESP_OK ||
+            command.state != TECLA_GATEWAY_CMD_RECEIVED_GATEWAY) {
+            (void)gateway_command_finish_management_wake(wake, management_reason);
+            return;
+        }
+    }
+
+    uint8_t lease_id[TECLA_GATEWAY_COMMAND_ID_BYTES] = {0U};
+    uint32_t lease_seconds = 0U;
+    if (!api_command_delivery_lease(&command, lease_id, &lease_seconds)) {
+        (void)gateway_command_finish_management_wake(wake, management_reason);
+        return;
+    }
+    if (esp_timer_get_time() >= wake_deadline_us) {
+        ESP_LOGW(TAG, "Lease obtenido demasiado tarde para el nodo %lu; no se transmitirá",
+            (unsigned long)heartbeat_header.firmware_node_id);
+        (void)gateway_command_finish_management_wake(wake, management_reason);
+        return;
+    }
+
+    tecla_gateway_dispatch_authorization_t authorization = {0};
+    const uint64_t dispatch_started_ms =
+        (uint64_t)esp_timer_get_time() / 1000U;
+    if (!api_command_dispatch_authorization(&command, lease_id,
+            dispatch_started_ms, &authorization)) {
+        (void)gateway_command_finish_management_wake(wake, management_reason);
+        return;
+    }
+    const uint64_t authorized_at_ms = (uint64_t)esp_timer_get_time() / 1000U;
+    if (authorized_at_ms >= (uint64_t)(wake_deadline_us / 1000)) {
+        ESP_LOGW(TAG, "Autorización HTTP llegó fuera de la ventana del nodo; no se enviará");
+        (void)gateway_command_finish_management_wake(wake, management_reason);
+        return;
+    }
+    err = tecla_gateway_command_queue_mark_dispatch_authorized(
+        command.queue_sequence, &authorization, authorized_at_ms);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "Lease de la orden %lu no se pudo persistir; no se transmite (%s)",
+            (unsigned long)command.queue_sequence, esp_err_to_name(err));
+        (void)gateway_command_finish_management_wake(wake, management_reason);
+        return;
+    }
+
+    uint8_t command_frame[TECLA_WIRE_V3_MAX_FRAME_SIZE];
+    size_t command_frame_length = 0U;
+    if (!tecla_gateway_command_wire_config_frame(&command,
+            heartbeat_header.boot_id, heartbeat_header.seq, command_frame,
+            sizeof(command_frame), &command_frame_length)) {
+        (void)tecla_gateway_command_queue_mark_retry(command.queue_sequence);
+        ESP_LOGE(TAG, "No se pudo reconstruir la orden wire v3 correlacionada; no se transmite");
+        (void)gateway_command_finish_management_wake(wake, management_reason);
+        return;
+    }
+    if (esp_timer_get_time() >= wake_deadline_us ||
+        (uint64_t)esp_timer_get_time() / 1000U >= authorization.deadline_monotonic_ms) {
+        (void)tecla_gateway_command_queue_mark_retry(command.queue_sequence);
+        (void)gateway_command_finish_management_wake(wake, management_reason);
+        return;
+    }
+    if (esp_now_send(wake->heartbeat.source_mac, command_frame,
+                     command_frame_length) != ESP_OK) {
+        (void)tecla_gateway_command_queue_mark_retry(command.queue_sequence);
+        ESP_LOGW(TAG, "Falló el envío ESP-NOW de orden %lu; se revalidará otro despertar",
+            (unsigned long)command.queue_sequence);
+        (void)gateway_command_finish_management_wake(wake, management_reason);
+        return;
+    }
+    ESP_LOGI(TAG, "Orden %lu transmitida una vez al nodo %lu bajo lease vigente; esperando ACK de aplicación",
+        (unsigned long)command.queue_sequence,
+        (unsigned long)command.firmware_node_id);
+
+    gateway_command_wait_for_node_result(&command, wake_deadline_us);
+    (void)gateway_command_finish_management_wake(wake, management_reason);
+}
+
+static void gateway_command_radio_task(void *arg)
+{
+    (void)arg;
+    gateway_command_wake_t wake;
+    for (;;) {
+        if (gateway_command_wake_queue == NULL ||
+            xQueueReceive(gateway_command_wake_queue, &wake, portMAX_DELAY) != pdTRUE)
+            continue;
+        gateway_command_handle_wake(&wake);
+    }
+}
+
+static void gateway_command_service_task(void *arg)
+{
+    (void)arg;
+    TickType_t last_poll = gateway_command_last_poll_tick;
+    TickType_t last_report = 0U;
+    for (;;) {
+        const TickType_t now = xTaskGetTickCount();
+        if (gateway_command_api_available()) {
+            if (last_poll == 0U ||
+                (TickType_t)(now - last_poll) >= pdMS_TO_TICKS(GATEWAY_COMMAND_POLL_MS)) {
+                const esp_err_t poll_err = gateway_command_api_poll_pending();
+                if (poll_err != ESP_OK && poll_err != ESP_ERR_NOT_SUPPORTED)
+                    ESP_LOGW(TAG, "No se pudo consultar órdenes pendientes (%s); se reintentará",
+                        esp_err_to_name(poll_err));
+                last_poll = xTaskGetTickCount();
+            }
+            const TickType_t report_now = xTaskGetTickCount();
+            if (last_report == 0U ||
+                (TickType_t)(report_now - last_report) >=
+                    pdMS_TO_TICKS(GATEWAY_COMMAND_REPORT_RETRY_MS)) {
+                (void)gateway_command_report_queue();
+                last_report = xTaskGetTickCount();
+            }
+        }
+        vTaskDelay(pdMS_TO_TICKS(250U));
+    }
 }
 
 static void procesar_v3_gateway(void *arg)
@@ -1079,11 +2441,6 @@ static void procesar_v3_gateway(void *arg)
                     if (!manifest_matches) {
                         config_sent = enviar_config_manifest_v3(&item, &typed_header,
                                                                 &manifest_config);
-                    } else {
-                        result = tecla_wire_v3_gateway_dispatch_management(
-                            &gateway_v3_dispatch, item.source_mac, item.frame,
-                            item.frame_len, decision_reason, &response_action,
-                            &response_reason, enviar_ack_v3, NULL);
                     }
                 }
                 xSemaphoreGive(gateway_v3_mutex);
@@ -1103,6 +2460,37 @@ static void procesar_v3_gateway(void *arg)
                     (unsigned long)typed_header.firmware_node_id,
                     config_sent ? "enviada" : "pendiente de reintento");
                 continue;
+            }
+            tecla_gateway_command_t pending_command = {0};
+            if (gateway_command_worker_task != NULL &&
+                gateway_command_wake_queue != NULL &&
+                gateway_command_api_available() &&
+                gateway_command_peek_for_node(typed_header.firmware_node_id,
+                                               &pending_command) &&
+                pending_command.state != TECLA_GATEWAY_CMD_APPLIED &&
+                pending_command.state != TECLA_GATEWAY_CMD_REJECTED) {
+                gateway_command_wake_t wake = {0};
+                wake.heartbeat = item;
+                wake.decision_reason = decision_reason;
+                if (xQueueSend(gateway_command_wake_queue, &wake, 0U) == pdTRUE) {
+                    ESP_LOGI(TAG, "Heartbeat del nodo %lu reservado para revalidar y atender orden %lu dentro de la ventana de escucha",
+                        (unsigned long)typed_header.firmware_node_id,
+                        (unsigned long)pending_command.queue_sequence);
+                    continue;
+                }
+                ESP_LOGW(TAG, "Cola de rendezvous de órdenes llena; se responderá con la política normal del nodo %lu",
+                    (unsigned long)typed_header.firmware_node_id);
+            }
+            /* Do not send SAMPLE_REQUEST before giving a pending command its
+             * rendezvous window. The command worker will send the one response
+             * for this heartbeat after dispatch/ACK resolution. */
+            if (gateway_v3_mutex != NULL &&
+                xSemaphoreTake(gateway_v3_mutex, portMAX_DELAY) == pdTRUE) {
+                result = tecla_wire_v3_gateway_dispatch_management(
+                    &gateway_v3_dispatch, item.source_mac, item.frame,
+                    item.frame_len, decision_reason, &response_action,
+                    &response_reason, enviar_ack_v3, NULL);
+                xSemaphoreGive(gateway_v3_mutex);
             }
             if (result == TECLA_WIRE_V3_DISPATCH_ACCEPTED ||
                 result == TECLA_WIRE_V3_DISPATCH_DUPLICATE) {
@@ -1855,6 +3243,8 @@ static esp_err_t iniciar_espnow(void)
             initial_binding_count) == TECLA_WIRE_V3_DISPATCH_ACCEPTED) {
         gateway_v3_rx_queue = xQueueCreate(GATEWAY_V3_RX_QUEUE_LENGTH,
                                             sizeof(gateway_v3_rx_item_t));
+        gateway_command_wake_queue = xQueueCreate(
+            GATEWAY_COMMAND_WAKE_QUEUE_LENGTH, sizeof(gateway_command_wake_t));
         bool peers_ready = gateway_v3_rx_queue != NULL;
         for (uint8_t i = 0U; peers_ready && i < initial_binding_count; ++i) {
             if (!mac_configurada(initial_bindings[i].mac)) {
@@ -2157,6 +3547,7 @@ void app_main(void)
     const esp_err_t command_queue_result =
         tecla_gateway_command_queue_init(&comandos_pendientes, &comandos_recuperados);
     if (command_queue_result == ESP_OK) {
+        gateway_command_storage_ready = true;
         ESP_LOGI(TAG, "Cola durable de órdenes: %u pendientes; %u en vuelo recuperadas para reintento",
                  (unsigned)comandos_pendientes, (unsigned)comandos_recuperados);
     } else {
@@ -2164,11 +3555,30 @@ void app_main(void)
                  esp_err_to_name(command_queue_result));
     }
     ESP_ERROR_CHECK(iniciar_wifi());
+#if defined(CONFIG_TECLA_GATEWAY_WIRE_V3_RADIO) && CONFIG_TECLA_GATEWAY_WIRE_V3_RADIO
+    if (gateway_command_storage_ready && gateway_command_api_available()) {
+        const esp_err_t pending_err = gateway_command_api_poll_pending();
+        if (pending_err != ESP_OK && pending_err != ESP_ERR_NOT_SUPPORTED)
+            ESP_LOGW(TAG, "Sondeo inicial de órdenes no completado (%s); se reintentará al iniciar el servicio",
+                esp_err_to_name(pending_err));
+        gateway_command_last_poll_tick = xTaskGetTickCount();
+    }
+#endif
     ESP_ERROR_CHECK(iniciar_espnow());
     ESP_ERROR_CHECK(xTaskCreate(procesar_cola, "procesar_telemetria", 8192,
                                 NULL, 5, NULL) == pdPASS ? ESP_OK : ESP_ERR_NO_MEM);
 #if defined(CONFIG_TECLA_GATEWAY_WIRE_V3_RADIO) && CONFIG_TECLA_GATEWAY_WIRE_V3_RADIO
     if (gateway_v3_ready) {
+        if (gateway_command_storage_ready && gateway_command_wake_queue != NULL) {
+            ESP_ERROR_CHECK(xTaskCreate(gateway_command_radio_task,
+                "gateway_command_radio", 8192, NULL, 5,
+                &gateway_command_worker_task) == pdPASS ? ESP_OK : ESP_ERR_NO_MEM);
+            ESP_ERROR_CHECK(xTaskCreate(gateway_command_service_task,
+                "gateway_command_api", 8192, NULL, 3, NULL) == pdPASS
+                    ? ESP_OK : ESP_ERR_NO_MEM);
+        } else {
+            ESP_LOGE(TAG, "Consumidor de órdenes v3 deshabilitado: falta la cola durable o la cola de rendezvous");
+        }
         if (gateway_candidate_queue != NULL) {
             ESP_ERROR_CHECK(xTaskCreate(reportar_candidatos_task, "candidate_report", 4096,
                                         NULL, 3, NULL) == pdPASS ? ESP_OK : ESP_ERR_NO_MEM);

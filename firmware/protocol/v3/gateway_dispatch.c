@@ -171,7 +171,8 @@ tecla_wire_v3_dispatch_status_t tecla_wire_v3_gateway_dispatch_management(
          decision_reason != TECLA_WIRE_V3_REASON_NODE_INACTIVE &&
          decision_reason != TECLA_WIRE_V3_REASON_NODE_MAINTENANCE &&
          decision_reason != TECLA_WIRE_V3_REASON_INVALID_NODE_MODE &&
-         decision_reason != TECLA_WIRE_V3_REASON_NO_ENABLED_SENSORS))
+         decision_reason != TECLA_WIRE_V3_REASON_NO_ENABLED_SENSORS &&
+         decision_reason != TECLA_WIRE_V3_REASON_COMMAND_PENDING))
         return TECLA_WIRE_V3_DISPATCH_INVALID_ARGUMENT;
     tecla_wire_v3_header_t header;
     tecla_wire_v3_message_t message;

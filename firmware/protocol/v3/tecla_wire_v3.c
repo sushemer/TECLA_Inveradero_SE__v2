@@ -203,14 +203,14 @@ static bool validate_payload(uint8_t type, const uint8_t *p, size_t n)
                p[0] <= TECLA_WIRE_V3_SAMPLE_SKIP &&
                ((p[0] == TECLA_WIRE_V3_SAMPLE_REQUEST) ==
                 (p[1] == TECLA_WIRE_V3_REASON_NONE)) &&
-                p[1] <= TECLA_WIRE_V3_REASON_NO_ENABLED_SENSORS;
+                 p[1] <= TECLA_WIRE_V3_REASON_COMMAND_PENDING;
     case TECLA_WIRE_V3_MANAGEMENT_ACK:
         return n == 3U && p[0] >= TECLA_WIRE_V3_SAMPLE_REQUEST &&
                p[0] <= TECLA_WIRE_V3_SAMPLE_SKIP &&
                p[1] >= TECLA_WIRE_V3_MANAGEMENT_ACK_RECEIVED &&
                p[1] <= TECLA_WIRE_V3_MANAGEMENT_ACK_REJECTED &&
                ((p[1] == TECLA_WIRE_V3_MANAGEMENT_ACK_RECEIVED) == (p[2] == 0U)) &&
-                p[2] <= TECLA_WIRE_V3_REASON_NO_ENABLED_SENSORS;
+                 p[2] <= TECLA_WIRE_V3_REASON_COMMAND_PENDING;
     default:
         return false;
     }

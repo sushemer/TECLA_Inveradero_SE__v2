@@ -14,6 +14,8 @@ esp_err_t tecla_node_wire_v3_radio_rendezvous(
     tecla_configuracion_nodo_t *configuration,
     bool *sample_requested,
     uint32_t *wake_seq);
+uint32_t tecla_node_wire_v3_radio_management_poll_interval_s(
+    uint32_t fallback_seconds);
 esp_err_t tecla_node_wire_v3_radio_send_sample(
     const tecla_configuracion_nodo_t *configuration,
     const tecla_resultado_sensores_t *sample,

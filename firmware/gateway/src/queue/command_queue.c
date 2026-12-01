@@ -313,6 +313,19 @@ static esp_err_t validate_ack_for_item(const tecla_gateway_command_t *item,
              !sequence_is_newer(ack->node_sequence, item->node_sequence))) {
             return ESP_ERR_INVALID_STATE;
         }
+    } else if (item->state == TECLA_GATEWAY_CMD_WAITING_NODE_ACK) {
+        /* A terminal node ACK is sufficient evidence by itself. The node may
+         * have sent RECEIVED_NODE first, but that nonterminal radio ACK can be
+         * lost while APPLIED/REJECTED arrives. A consumed dispatch is still
+         * required, and an already observed ACK constrains same-boot ordering. */
+        if (item->attempts == 0U ||
+            !id16_nonzero(item->last_delivery_lease_id) ||
+            (id16_nonzero(item->node_boot_id) &&
+             memcmp(item->node_boot_id, ack->node_boot_id,
+                    TECLA_GATEWAY_COMMAND_ID_BYTES) == 0 &&
+             !sequence_is_newer(ack->node_sequence, item->node_sequence))) {
+            return ESP_ERR_INVALID_STATE;
+        }
     } else if (item->state != TECLA_GATEWAY_CMD_RECEIVED_NODE ||
                memcmp(item->node_boot_id, ack->node_boot_id,
                       TECLA_GATEWAY_COMMAND_ID_BYTES) != 0 ||
@@ -581,6 +594,91 @@ esp_err_t tecla_gateway_command_queue_mark_result(
         return err;
     }
     apply_ack(head, ack);
+    err = persist_work_snapshot();
+    xSemaphoreGive(queue_mutex);
+    return err;
+}
+
+esp_err_t tecla_gateway_command_queue_reconcile_server_result(
+    uint32_t queue_sequence,
+    const tecla_gateway_server_terminal_result_t *result)
+{
+    if (result == NULL || !id16_nonzero(result->command_id) ||
+        result->firmware_node_id == 0U ||
+        !id16_nonzero(result->node_boot_id) ||
+        result->node_sequence == UINT32_MAX ||
+        (result->state != TECLA_GATEWAY_CMD_APPLIED &&
+         result->state != TECLA_GATEWAY_CMD_REJECTED) ||
+        (result->state == TECLA_GATEWAY_CMD_APPLIED &&
+         result->config_revision_applied != result->config_revision_target)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    esp_err_t err = lock_ready();
+    if (err != ESP_OK) return err;
+    work_snapshot = snapshot;
+
+    tecla_gateway_command_t *item = NULL;
+    bool is_deadletter = false;
+    if (work_snapshot.count > 0U) {
+        tecla_gateway_command_t *head =
+            &work_snapshot.items[work_snapshot.head];
+        if (head->queue_sequence == queue_sequence) item = head;
+    }
+    if (item == NULL) {
+        const int8_t index = find_deadletter_sequence(&work_snapshot,
+                                                      queue_sequence);
+        if (index >= 0) {
+            item = &work_snapshot.deadletters[(uint8_t)index];
+            is_deadletter = true;
+        }
+    }
+    if (item == NULL ||
+        memcmp(item->command_id, result->command_id,
+               TECLA_GATEWAY_COMMAND_ID_BYTES) != 0 ||
+        item->firmware_node_id != result->firmware_node_id ||
+        item->config_revision_expected != result->config_revision_expected ||
+        item->config_revision_target != result->config_revision_target ||
+        item->attempts == 0U) {
+        xSemaphoreGive(queue_mutex);
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    if (terminal_result(item->state)) {
+        const bool duplicate = item->state == (uint8_t)result->state &&
+            item->config_revision_applied == result->config_revision_applied &&
+            item->node_sequence == result->node_sequence &&
+            memcmp(item->node_boot_id, result->node_boot_id,
+                   TECLA_GATEWAY_COMMAND_ID_BYTES) == 0;
+        xSemaphoreGive(queue_mutex);
+        return duplicate ? ESP_OK : ESP_ERR_INVALID_STATE;
+    }
+
+    if ((is_deadletter &&
+         item->state != TECLA_GATEWAY_CMD_UNKNOWN_CONFIRMED) ||
+        (!is_deadletter &&
+         item->state != TECLA_GATEWAY_CMD_RECEIVED_GATEWAY &&
+         item->state != TECLA_GATEWAY_CMD_WAITING_NODE_ACK &&
+         item->state != TECLA_GATEWAY_CMD_RECEIVED_NODE &&
+         item->state != TECLA_GATEWAY_CMD_NO_CONFIRMATION_UNKNOWN)) {
+        xSemaphoreGive(queue_mutex);
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    if (id16_nonzero(item->node_boot_id) &&
+        (memcmp(item->node_boot_id, result->node_boot_id,
+                TECLA_GATEWAY_COMMAND_ID_BYTES) != 0 ||
+         !sequence_is_newer(result->node_sequence, item->node_sequence))) {
+        xSemaphoreGive(queue_mutex);
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    item->state = (uint8_t)result->state;
+    item->result_code = result->result_code;
+    item->config_revision_applied = result->config_revision_applied;
+    memcpy(item->node_boot_id, result->node_boot_id,
+           TECLA_GATEWAY_COMMAND_ID_BYTES);
+    item->node_sequence = result->node_sequence;
     err = persist_work_snapshot();
     xSemaphoreGive(queue_mutex);
     return err;

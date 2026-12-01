@@ -34,7 +34,7 @@
 #define NODE_V3_RX_QUEUE_LENGTH 4U
 #define NODE_V3_MAX_RETRIES 2U
 #define NODE_V3_RETRY_BACKOFF_MS 250U
-#define NODE_V3_MANAGEMENT_WINDOW_MS 5000U
+#define NODE_V3_MANAGEMENT_WINDOW_MS 10000U
 #define NODE_V3_MANAGEMENT_RETRY_MS 1500U
 
 typedef struct {
@@ -291,11 +291,9 @@ static esp_err_t send_command_terminal(
     const tecla_wire_v3_command_config_t *command,
     uint32_t applied_revision, uint8_t terminal_stage, uint8_t reason)
 {
-    const esp_err_t received_err = send_command_ack(command, 0U,
-        TECLA_WIRE_V3_COMMAND_ACK_RECEIVED_NODE, 0U);
-    if (received_err != ESP_OK)
-        ESP_LOGW(TAG, "No se pudo enviar RECEIVED_NODE antes del resultado (%s)",
-                 esp_err_to_name(received_err));
+    /* The authenticated server accepts a correlated terminal ACK directly
+     * after dispatch. Avoid back-to-back ESP-NOW sends for a command that is
+     * already applied/rejected; the terminal result itself proves receipt. */
     return send_command_ack(command, applied_revision, terminal_stage, reason);
 }
 
@@ -591,6 +589,18 @@ esp_err_t tecla_node_wire_v3_radio_rendezvous(
                  (unsigned)response.reason);
         return ESP_OK;
     }
+}
+
+uint32_t tecla_node_wire_v3_radio_management_poll_interval_s(
+    uint32_t fallback_seconds)
+{
+    if (s_manifest_applied &&
+        s_manifest_config.management_poll_interval_s >= 60U &&
+        s_manifest_config.management_poll_interval_s <= 86400U) {
+        return s_manifest_config.management_poll_interval_s;
+    }
+    return fallback_seconds >= 60U && fallback_seconds <= 86400U
+        ? fallback_seconds : 600U;
 }
 
 static bool map_reading(uint8_t local_sensor_id, uint8_t local_measurement,

@@ -56,6 +56,21 @@ typedef struct {
     uint32_t config_revision_applied;
 } tecla_gateway_command_ack_t;
 
+/* An authenticated /status terminal record can recover an ACK already
+ * committed centrally. It must carry the original node boot/sequence; the
+ * gateway never invents a RECEIVED stage from a terminal ACK. */
+typedef struct {
+    uint8_t command_id[TECLA_GATEWAY_COMMAND_ID_BYTES];
+    uint32_t firmware_node_id;
+    uint32_t config_revision_expected;
+    uint32_t config_revision_target;
+    uint32_t config_revision_applied;
+    uint8_t node_boot_id[TECLA_GATEWAY_COMMAND_ID_BYTES];
+    uint32_t node_sequence;
+    tecla_gateway_command_state_t state;
+    uint8_t result_code;
+} tecla_gateway_server_terminal_result_t;
+
 typedef struct {
     uint8_t command_id[TECLA_GATEWAY_COMMAND_ID_BYTES];
     uint32_t firmware_node_id;
@@ -121,6 +136,9 @@ esp_err_t tecla_gateway_command_queue_mark_dispatch_authorized(
 esp_err_t tecla_gateway_command_queue_mark_retry(uint32_t queue_sequence);
 esp_err_t tecla_gateway_command_queue_mark_result(
     uint32_t queue_sequence, const tecla_gateway_command_ack_t *ack);
+esp_err_t tecla_gateway_command_queue_reconcile_server_result(
+    uint32_t queue_sequence,
+    const tecla_gateway_server_terminal_result_t *result);
 esp_err_t tecla_gateway_command_queue_mark_server_unknown(
     uint32_t queue_sequence, const tecla_gateway_server_unknown_t *status);
 /* Move UNKNOWN out of the active FIFO only after durable UNKNOWN_CONFIRMED server ACK. */

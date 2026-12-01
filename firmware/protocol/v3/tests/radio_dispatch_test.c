@@ -198,6 +198,16 @@ static void test_registered_wake_requests_sample_and_correlated_ack(void)
         &dispatched_reason, mock_send, &radio) ==
         TECLA_WIRE_V3_DISPATCH_INVALID_ARGUMENT);
 
+    size_t command_pending_len = make_heartbeat(heartbeat, 6U, 1U);
+    assert(tecla_wire_v3_gateway_dispatch_management(&gateway, node_mac,
+        heartbeat, command_pending_len, TECLA_WIRE_V3_REASON_COMMAND_PENDING,
+        &dispatched_action, &dispatched_reason, mock_send, &radio) ==
+        TECLA_WIRE_V3_DISPATCH_ACCEPTED);
+    assert(tecla_wire_v3_decode_typed(radio.frame, radio.frame_len,
+        &response_header, &response) == TECLA_WIRE_V3_OK);
+    assert(response.management_response.action == TECLA_WIRE_V3_SAMPLE_SKIP &&
+           response.management_response.reason == TECLA_WIRE_V3_REASON_COMMAND_PENDING);
+
     assert(tecla_wire_v3_gateway_dispatch_management(&gateway, node_mac,
         heartbeat_2, heartbeat_2_len, TECLA_WIRE_V3_REASON_NONE,
         &dispatched_action, &dispatched_reason, mock_send, &radio) ==

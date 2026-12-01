@@ -86,9 +86,8 @@ zonas de cultivo; después el operador vincula gateway↔nodo con nodo SQL,
 sin revocar primero la asignación anterior. Los candidatos observados no se
 generan automáticamente por la placa y no vinculan por sí solos.
 
-Límites: la sincronización dinámica ID/MAC, el manifiesto v3, el POST central y
-la radio v3 no han pasado un build ESP-IDF ni prueba física. El snapshot NVS del
+Límites: la sincronización dinámica ID/MAC, el manifiesto v3, el POST central,
+el sondeo y despacho HTTP de órdenes y la radio v3 no han pasado un build ESP-IDF ni prueba física. El snapshot NVS del
 gateway conserva ID/MAC, no sensores ni el manifiesto completo; después de reiniciar
 sin API no se debe medir con una asignación desconocida. Siguen pendientes heartbeat
-central, consumidor HTTP de órdenes y su ACK de aplicación al nodo, CCMP y una cola
-durable de lecturas. La ruta v2 conserva su allowlist estática 2/4.
+central verificado en servidor, CCMP y una cola durable de lecturas. La ruta v2 conserva su allowlist estática 2/4.
