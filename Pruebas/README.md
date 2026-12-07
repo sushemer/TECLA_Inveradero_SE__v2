@@ -19,10 +19,13 @@ La carpeta `Prueba_2` contiene una prueba más cercana al sistema actual:
 
 El código y los README originales se conservan en sus carpetas. Antes de marcar esta prueba como final debe repetirse con las placas y sensores reales del prototipo.
 
-### Prueba 3: banco de consumo
-[`Prueba_3`](Prueba_3/README.md) contiene un firmware ESP-IDF modular para ESP32-C3 y ESP32-WROOM-32. Sus banderas 0/1 permiten aislar CPU activa, escucha ESP-NOW, transmisión opcional y sueño profundo. También incluye lecturas de DHT22, VEML7700 y ADS1115/SEN0193; las banderas del divisor y TPS63020 solo registran el montaje.
+### Prueba 3: enlace bidireccional ESP-NOW
+[`Prueba_3_Bidireccional`](Prueba_3_Bidireccional/README.md) contiene el firmware autónomo probado entre dos DevKit. Envía `PING` con secuencia, responde `PONG` como ACK de aplicación, alterna turnos, reintenta con timeout y cuenta pérdidas y duplicados. Compila para ESP32 clásico o ESP32-C3. No usa sensores, API, asociación a Wi-Fi ni sueño profundo y no forma parte del firmware operativo.
 
-Esta prueba no valida el envío de datos de aplicación, la calibración de sensores ni el firmware final. La compilación y las mediciones físicas con las placas siguen pendientes.
+### Prueba 4: banco de consumo
+[`Prueba_3`](Prueba_3/README.md) conserva la ruta existente del banco de consumo para no romper scripts, builds ni documentos que ya la usan. La prueba se numera ahora como 4; contiene un firmware ESP-IDF modular para ESP32-C3 y ESP32-WROOM-32, con modos de CPU activa, escucha ESP-NOW, transmisión opcional, deep sleep y sensores.
+
+La Prueba 4 caracteriza consumo y sensores; no valida el intercambio bidireccional con ACK de aplicación. La Prueba 3 no sustituye la calibración de sensores ni el firmware final.
 
 ### Evidencias existentes
 En `Talleres/Taller_5/imgs/` se conservan evidencias de circuito, MAC, comunicación, salida, transmisiones, envío fallido, lectura inválida y solicitudes de datos. Deben relacionarse con fecha, hardware y versión concreta al preparar el informe final.

@@ -13,7 +13,7 @@ Fecha de revisión del firmware: 2026-11-30. Este documento prepara la medición
 - `firmware/nodo/src/sensors/README.md`, `MEASUREMENT_POLICY.md` y `firmware/STATUS_CANDIDATO.md`: perfil y limitaciones activos.
 - `Pruebas/Medicion_Consumo/registro_plantilla.csv`: una línea por cada fila 3–23 de “Consumo real”.
 
-`Pruebas/Prueba_3` es un proyecto ESP-IDF aislado y no forma parte del CMake activo de `firmware/nodo` ni de `firmware/gateway`. No copies su código al firmware principal para medir.
+banco de consumo Prueba 4 (ruta preservada `Pruebas/Prueba_3`) es un proyecto ESP-IDF aislado y no forma parte del CMake activo de `firmware/nodo` ni de `firmware/gateway`. No copies su código al firmware principal para medir.
 
 ## Auditoría: qué firmware representa cada placa
 
@@ -24,7 +24,7 @@ Fecha de revisión del firmware: 2026-11-30. Este documento prepara la medición
 | Gateway | Proyecto ESP-IDF aparte, orientado a ESP-NOW/Wi-Fi, red, colas y servidor local. Sus `tests/` son host tests. | No usar el binario del gateway para llenar las filas del WROOM como nodo 4. Si la placa física del gateway es WROOM, medirla como gateway solo con una prueba aparte; no hay estado de consumo equivalente definido en estas filas. |
 | Deep sleep productivo | La app activa del nodo no llama `esp_deep_sleep_start()` ni ejecuta ciclo periódico. | Solo se puede medir el estado del chip dormido con la configuración de deep sleep de `Prueba_3`; no presentar ese resultado como consumo actual del firmware activo. |
 
-Pruebas existentes a reutilizar, sin sobrescribir: `Pruebas/Prueba_3` para banco aislado; `Pruebas/Prueba_2/Nodo_Negro` para lectura DHT22 y ESP-NOW de referencia; `Pruebas/Prueba_1/Nodo` y `Pruebas/Prueba_1/Gate` como ejemplos ESP-NOW históricos; tests host de nodo (`policy_test.c`, `profile_matrix_test.c`, `ciclo_nodo_test.c`) y gateway/protocolo (`reading_average_test.c`, `telemetry_cache_test.c`, `rssi_monitor_test.c`, `gateway_registry_test.c`, `radio_dispatch_test.c`, `wire_v3_test.c`). Los tests del gateway no miden corriente ni ejecutan ESP-IDF.
+Pruebas existentes a reutilizar, sin sobrescribir: banco de consumo Prueba 4 (ruta preservada `Pruebas/Prueba_3`) para banco aislado; `Pruebas/Prueba_2/Nodo_Negro` para lectura DHT22 y ESP-NOW de referencia; `Pruebas/Prueba_1/Nodo` y `Pruebas/Prueba_1/Gate` como ejemplos ESP-NOW históricos; tests host de nodo (`policy_test.c`, `profile_matrix_test.c`, `ciclo_nodo_test.c`) y gateway/protocolo (`reading_average_test.c`, `telemetry_cache_test.c`, `rssi_monitor_test.c`, `gateway_registry_test.c`, `radio_dispatch_test.c`, `wire_v3_test.c`). Los tests del gateway no miden corriente ni ejecutan ESP-IDF.
 
 ## Qué valor mide el multímetro
 
@@ -45,7 +45,7 @@ El DMM común suele actualizar la pantalla mucho más despacio que una ráfaga E
 
 ## Preparación y configuración del banco
 
-`Pruebas/Prueba_3` ahora separa perfil físico y modo de operación en `main/Kconfig.projbuild`. No instala dependencias ni flashea. `idf.py` no estaba disponible en esta sesión, así que el build ESP-IDF sigue pendiente. Si ya tienes ESP-IDF, usa builds separados fuera del repo:
+banco de consumo Prueba 4 (ruta preservada `Pruebas/Prueba_3`) ahora separa perfil físico y modo de operación en `main/Kconfig.projbuild`. No instala dependencias ni flashea. `idf.py` no estaba disponible en esta sesión, así que el build ESP-IDF sigue pendiente. Si ya tienes ESP-IDF, usa builds separados fuera del repo:
 
 ```powershell
 $repo = 'C:\Users\SUSHEMER\OneDrive\Documentos\GitHub\TECLA\INVERNADERO\TECLA_Inveradero_SE__v2'

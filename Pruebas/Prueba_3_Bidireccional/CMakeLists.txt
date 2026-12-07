@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.16)
+set(TEST_ROLE_COORDINATOR 1 CACHE STRING "1=coordinator, 0=peer")
+if(NOT TEST_ROLE_COORDINATOR MATCHES "^[01]$")
+    message(FATAL_ERROR "TEST_ROLE_COORDINATOR debe ser 0 o 1")
+endif()
+add_compile_definitions(TEST_ROLE_COORDINATOR=${TEST_ROLE_COORDINATOR})
+include($ENV{IDF_PATH}/tools/cmake/project.cmake)
+project(prueba_espnow_aislada)

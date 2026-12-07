@@ -1,10 +1,10 @@
 # Plan de corridas para medir consumo
 
-Este plan explica cómo usar `Pruebas/Prueba_3`. Cada corrida usa un perfil de placa y un modo. El firmware no recorre automáticamente las filas de la hoja. Cambia una opción en `menuconfig`, compila y ejecuta la corrida; registra el resultado solamente en la fila indicada.
+Este plan explica cómo usar el banco de consumo Prueba 4, ubicado en la ruta preservada `Pruebas/Prueba_3`. Cada corrida usa un perfil de placa y un modo. El firmware no recorre automáticamente las filas de la hoja. Cambia una opción en `menuconfig`, compila y ejecuta la corrida; registra el resultado solamente en la fila indicada.
 
 ## Configuración de la placa
 
-Elige el target ESP-IDF y luego el perfil en `Prueba 3 > Placa y perfil físico`:
+Elige el target ESP-IDF y luego el perfil en `Prueba 4 > Placa y perfil físico`:
 
 | Placa que se está midiendo | Target | Perfil |
 |---|---|---|
@@ -16,7 +16,7 @@ El perfil no selecciona una fila por sí mismo; describe la placa y los sensores
 
 ## Corridas de estados de placa
 
-Para cada nodo ejecuta estas cuatro corridas por separado. Conserva el mismo target y perfil; cambia solamente `Prueba 3 > Modo de prueba`.
+Para cada nodo ejecuta estas cuatro corridas por separado. Conserva el mismo target y perfil; cambia solamente `Prueba 4 > Modo de prueba`.
 
 | Corrida | Modo en menuconfig | Ajustes | Fila de Consumo real |
 |---|---|---|---:|
