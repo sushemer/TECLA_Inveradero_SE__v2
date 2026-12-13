@@ -47,6 +47,12 @@ tecla_node_command_decision_t tecla_node_command_decide(
     const tecla_node_command_state_t *state,
     uint8_t *reason_out);
 
+bool tecla_node_command_apply_runtime(
+    const tecla_wire_v3_command_config_t *command,
+    const tecla_wire_v3_manifest_config_t *manifest,
+    const tecla_wire_v3_capabilities_t *compiled_capabilities,
+    tecla_configuracion_nodo_t *runtime_configuration_out);
+
 bool tecla_node_command_set_pending(
     tecla_node_command_state_t *state,
     const tecla_wire_v3_command_config_t *command);

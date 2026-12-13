@@ -1,5 +1,61 @@
+set(GATEWAY_SOURCES
+    "aplicacion/inicio_gateway.c"
+    "radio/envio_espnow_gateway.c"
+    "cola/cola_comandos.c"
+    "comandos/puente_ordenes_radio.c"
+    "diagnosticos/monitor_rssi.c"
+    "diagnosticos/promedio_lecturas.c"
+    "diagnosticos/cache_telemetria.c"
+    "diagnosticos/indicador_estado.c"
+    "descubrimiento/candidato_descubrimiento.c"
+    "telemetria/puente_telemetria.c"
+    "telemetria/constructor_configuracion_manifiesto.c"
+    "telemetria/manifiesto_prueba_local.c"
+    "red/url_api_gateway.c"
+    "red/configuracion_red_gateway.c"
+    "red/politica_reintento_wifi.c"
+    "red/servidor_web/servidor_local.c"
+    "red/servidor_web/pagina_local.c"
+    "registro/registro_gateway.c"
+    "registro/registro_gateway_nvs.c"
+    "registro/cache_manifiesto_gateway.c"
+    "registro/cache_manifiesto_gateway_nvs.c"
+    "../../comun/operacion/battery_cadence.c"
+    "../../comun/operacion/espnow_tx_gate.c"
+    "../../protocol/v3/tecla_wire_v3.c"
+    "../../protocol/v3/gateway_dispatch.c"
+)
+
+set(GATEWAY_INCLUDE_DIRS
+    "."
+    "radio"
+    "../../comun/protocolo"
+    "../../comun/operacion"
+    "../../protocol/v3"
+    "configuracion"
+    "cola"
+    "comandos"
+    "diagnosticos"
+    "descubrimiento"
+    "telemetria"
+    "red"
+    "red/servidor_web"
+    "registro"
+)
+
 idf_component_register(
-    SRCS "app/app_main.c" "radio/gateway_espnow_tx.c" "queue/command_queue.c" "commands/command_wire_bridge.c" "diagnostics/rssi_monitor.c" "diagnostics/reading_average.c" "diagnostics/telemetry_cache.c" "discovery/discovery_candidate.c" "telemetry/telemetry_bridge.c" "telemetry/manifest_config_builder.c" "network/gateway_api_url.c" "network/gateway_network_settings.c" "network/web_server/local_server.c" "network/web_server/local_page.c" "registry/gateway_registry.c" "registry/gateway_registry_nvs.c" "registry/gateway_manifest_cache.c" "registry/gateway_manifest_cache_nvs.c" "../../comun/operacion/espnow_tx_gate.c" "../../protocol/v3/tecla_wire_v3.c" "../../protocol/v3/gateway_dispatch.c"
-    INCLUDE_DIRS "." "radio" "../../comun/protocolo" "../../comun/operacion" "../../protocol/v3" "config" "queue" "commands" "diagnostics" "discovery" "telemetry" "network" "network/web_server" "registry"
-    REQUIRES esp_wifi esp_event esp_netif esp_http_client esp_http_server esp_timer json nvs_flash
+    SRCS ${GATEWAY_SOURCES}
+    INCLUDE_DIRS ${GATEWAY_INCLUDE_DIRS}
+    REQUIRES
+        esp_wifi
+        esp_event
+        esp_netif
+        esp_http_client
+        mbedtls
+        esp_http_server
+        esp_timer
+        esp_driver_rmt
+        esp_driver_gpio
+        json
+        nvs_flash
 )

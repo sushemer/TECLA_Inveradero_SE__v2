@@ -1,6 +1,6 @@
 # Protocolo de comunicación
 
-Esta carpeta describe los formatos entre nodo y gateway. Hay que distinguir el protocolo legacy v2 del wire v3:
+Esta carpeta documenta los formatos de radio entre nodo y gateway. Para leer el resto del repositorio, usa “formato heredado” y “formato actual”; `v2` y `v3` son solo identificadores internos de las tramas:
 
 - El formato v2 está en firmware/comun/protocolo/tecla_protocol.h.
 - El codec y dispatch v3 están en firmware/protocol/v3/.

@@ -56,8 +56,7 @@ static bool hash_nonzero(const uint8_t hash[32])
 
 static bool sample_interval_valid(uint16_t seconds)
 {
-    return seconds == 600U || seconds == 1200U || seconds == 2400U ||
-        seconds == 3600U;
+    return seconds >= 30U;
 }
 
 static const tecla_wire_v3_capability_t *find_capability(
@@ -118,7 +117,8 @@ tecla_node_manifest_status_t tecla_node_manifest_validate(
         if (slot->slot_code == 0U || slot->estado_administrativo < 1U ||
             slot->estado_administrativo > 3U || slot->enabled > 1U ||
             (slot->enabled != 0U &&
-             (configuration->effective_mode != 1U ||
+             ((configuration->effective_mode != 1U &&
+               configuration->effective_mode != 3U) ||
               slot->estado_administrativo == 2U)))
             return TECLA_NODE_MANIFEST_INVALID_CONFIG;
         for (uint8_t j = 0U; j < i; ++j)
@@ -233,17 +233,34 @@ tecla_node_manifest_status_t tecla_node_manifest_apply_runtime(
     uint8_t sensor_mask = 0U;
     uint8_t available_sensor_mask = 0U;
     for (uint8_t i = 0U; i < compiled_capabilities->slot_count; ++i) {
-        if (compiled_capabilities->slots[i].slot_code == 0x01U)
+        if (compiled_capabilities->slots[i].slot_code ==
+            TECLA_WIRE_V3_SLOT_DHT22_1)
             available_sensor_mask |= TECLA_MASCARA_SENSOR(1U); /* DHT22 */
-        else if (compiled_capabilities->slots[i].slot_code == 0x02U)
+        else if (compiled_capabilities->slots[i].slot_code ==
+                 TECLA_WIRE_V3_SLOT_VEML7700_1)
             available_sensor_mask |= TECLA_MASCARA_SENSOR(6U); /* VEML7700 */
+        else if (compiled_capabilities->slots[i].slot_code >=
+                     TECLA_WIRE_V3_SLOT_SEN0193_A0 &&
+                 compiled_capabilities->slots[i].slot_code <=
+                     TECLA_WIRE_V3_SLOT_SEN0193_A3)
+            available_sensor_mask |= TECLA_MASCARA_SENSOR(
+                (uint8_t)(compiled_capabilities->slots[i].slot_code -
+                          TECLA_WIRE_V3_SLOT_SEN0193_A0 + 2U));
     }
     for (uint8_t i = 0U; i < configuration->slot_count; ++i) {
         if (configuration->slots[i].enabled == 0U) continue;
-        if (configuration->slots[i].slot_code == 0x01U)
+        if (configuration->slots[i].slot_code == TECLA_WIRE_V3_SLOT_DHT22_1)
             sensor_mask |= TECLA_MASCARA_SENSOR(1U); /* DHT22 */
-        else if (configuration->slots[i].slot_code == 0x02U)
+        else if (configuration->slots[i].slot_code ==
+                 TECLA_WIRE_V3_SLOT_VEML7700_1)
             sensor_mask |= TECLA_MASCARA_SENSOR(6U); /* VEML7700 */
+        else if (configuration->slots[i].slot_code >=
+                     TECLA_WIRE_V3_SLOT_SEN0193_A0 &&
+                 configuration->slots[i].slot_code <=
+                     TECLA_WIRE_V3_SLOT_SEN0193_A3)
+            sensor_mask |= TECLA_MASCARA_SENSOR(
+                (uint8_t)(configuration->slots[i].slot_code -
+                          TECLA_WIRE_V3_SLOT_SEN0193_A0 + 2U));
         else
             return TECLA_NODE_MANIFEST_UNSUPPORTED_CAPABILITY;
     }

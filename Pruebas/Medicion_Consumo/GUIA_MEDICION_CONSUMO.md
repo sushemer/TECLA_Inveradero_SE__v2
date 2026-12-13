@@ -1,6 +1,6 @@
 # Guía de banco para consumo por estado
 
-Fecha de revisión del firmware: 2026-11-30. Este documento prepara la medición; **no contiene resultados físicos**. No editar la hoja Google durante la toma de datos.
+Revisión documental: 2026-12-07. Esta guía prepara mediciones de consumo del banco aislado; no contiene resultados físicos de consumo ni sustituye los informes de sensores y radio.
 
 ## Archivos que abrir
 
@@ -19,12 +19,12 @@ banco de consumo Prueba 4 (ruta preservada `Pruebas/Prueba_3`) es un proyecto ES
 
 | Elemento | Evidencia del repositorio | Uso para medición |
 |---|---|---|
-| Nodo 2, ESP32-C3 | El CMake activo selecciona perfil DHT22 + VEML7700; el lector activo tiene drivers para ambos. | La app activa toma una muestra y retorna. Para aislar estados, usar el banco `Prueba_3`, después de confirmar el montaje físico. |
-| Nodo 4, ESP32-WROOM-32 | Perfil declara SEN0193, pero `lectura_sensores.c` avisa que no está integrado ADS1115 y entrega error/NaN. | El firmware activo no produce una lectura ADS1115. `Prueba_3` incluye driver experimental de ADS1115 y registra ADC/mV crudos; eso sirve para ejercicio de banco, no valida firmware de producto. No convertir SEN0193 a humedad sin calibración. |
+| Nodo 2, ESP32-C3 | El firmware activo contiene lecturas DHT22 y VEML7700 con selección independiente. | La prueba de consumo Prueba 4 usa su propio firmware aislado; no representa automáticamente el ciclo ni el consumo del firmware de producto. |
+| Nodo 4, ESP32-WROOM-32 | El firmware activo incluye ADS1115/SEN0193, registro local de mV y cálculo porcentual condicionado por canal. El informe del 7 de diciembre registra cuatro canales leídos y solo A3 aceptado como porcentaje. | El driver experimental del banco de consumo es independiente. Consulta `Pruebas/Resultados/Nodo4_SEN0193_2026-12-07.md`; sus lecturas no demuestran precisión ni integración API. |
 | Gateway | Proyecto ESP-IDF aparte, orientado a ESP-NOW/Wi-Fi, red, colas y servidor local. Sus `tests/` son host tests. | No usar el binario del gateway para llenar las filas del WROOM como nodo 4. Si la placa física del gateway es WROOM, medirla como gateway solo con una prueba aparte; no hay estado de consumo equivalente definido en estas filas. |
-| Deep sleep productivo | La app activa del nodo no llama `esp_deep_sleep_start()` ni ejecuta ciclo periódico. | Solo se puede medir el estado del chip dormido con la configuración de deep sleep de `Prueba_3`; no presentar ese resultado como consumo actual del firmware activo. |
+| Deep sleep productivo | El firmware activo permite deep sleep cuando se habilita `CONFIG_TECLA_NODE_TIMER_DEEP_SLEEP`; el comportamiento depende de la configuración y de la respuesta del gateway. | Mide el estado con la configuración exacta que quieras evaluar. No presentes el consumo del banco aislado como consumo del firmware activo sin igualar target, sensores, radio, intervalo y alimentación. |
 
-Pruebas existentes a reutilizar, sin sobrescribir: banco de consumo Prueba 4 (ruta preservada `Pruebas/Prueba_3`) para banco aislado; `Pruebas/Prueba_2/Nodo_Negro` para lectura DHT22 y ESP-NOW de referencia; `Pruebas/Prueba_1/Nodo` y `Pruebas/Prueba_1/Gate` como ejemplos ESP-NOW históricos; tests host de nodo (`policy_test.c`, `profile_matrix_test.c`, `ciclo_nodo_test.c`) y gateway/protocolo (`reading_average_test.c`, `telemetry_cache_test.c`, `rssi_monitor_test.c`, `gateway_registry_test.c`, `radio_dispatch_test.c`, `wire_v3_test.c`). Los tests del gateway no miden corriente ni ejecutan ESP-IDF.
+Reutiliza el banco de consumo Prueba 4 (ruta preservada `Pruebas/Prueba_3`) solo para sus modos aislados. El [índice de pruebas](../README.md) separa pruebas de nodo, protocolo y pasarela; el [índice de resultados](../Resultados/README.md) contiene la evidencia física registrada. No dependas de nombres de pruebas host que hayan cambiado de carpeta.
 
 ## Qué valor mide el multímetro
 
@@ -45,7 +45,7 @@ El DMM común suele actualizar la pantalla mucho más despacio que una ráfaga E
 
 ## Preparación y configuración del banco
 
-banco de consumo Prueba 4 (ruta preservada `Pruebas/Prueba_3`) ahora separa perfil físico y modo de operación en `main/Kconfig.projbuild`. No instala dependencias ni flashea. `idf.py` no estaba disponible en esta sesión, así que el build ESP-IDF sigue pendiente. Si ya tienes ESP-IDF, usa builds separados fuera del repo:
+El banco de consumo Prueba 4 (ruta preservada `Pruebas/Prueba_3`) separa perfil físico y modo de operación en `main/Kconfig.projbuild`. Esta guía no registra un resultado de compilación o flasheo para ese banco. Si se prepara, usa builds separados fuera del repositorio:
 
 ```powershell
 $repo = 'C:\Users\SUSHEMER\OneDrive\Documentos\GitHub\TECLA\INVERNADERO\TECLA_Inveradero_SE__v2'

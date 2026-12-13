@@ -174,8 +174,10 @@ static void ejecutar_ciclo_normal(const configuracion_prueba_t *config)
             }
         }
 
-        /* Es espera posterior al trabajo: el periodo real incluye lectura y radio. */
-        vTaskDelay(pdMS_TO_TICKS(config->nodo.intervalo_lecturas_s * 1000U));
+        /* Cero elimina la pausa intencional para pruebas rápidas de sensores. */
+        if (config->nodo.intervalo_lecturas_s > 0U) {
+            vTaskDelay(pdMS_TO_TICKS(config->nodo.intervalo_lecturas_s * 1000U));
+        }
     }
 }
 

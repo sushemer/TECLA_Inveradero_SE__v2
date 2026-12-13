@@ -78,6 +78,18 @@ static bool slot_code_valid(uint8_t code)
     return code != 0U && code != UINT8_MAX;
 }
 
+static bool sen0193_slot(uint8_t code)
+{
+    return code >= TECLA_WIRE_V3_SLOT_SEN0193_A0 &&
+           code <= TECLA_WIRE_V3_SLOT_SEN0193_A3;
+}
+
+static bool measurement_matches_slot(uint8_t slot, uint8_t measurement)
+{
+    return measurement != TECLA_WIRE_V3_MEASUREMENT_DIAGNOSTIC_MILLIVOLTS ||
+           sen0193_slot(slot);
+}
+
 static bool mode_valid(uint8_t mode)
 {
     return mode >= 1U && mode <= 3U;
@@ -85,7 +97,12 @@ static bool mode_valid(uint8_t mode)
 
 static bool sample_interval_valid(uint16_t seconds)
 {
-    return seconds == 600U || seconds == 1200U || seconds == 2400U || seconds == 3600U;
+    return seconds >= 30U;
+}
+
+static uint32_t management_response_minimum_wake_seconds(void)
+{
+    return 30U;
 }
 
 static bool bytes_are_zero(const uint8_t *p, size_t n)
@@ -112,7 +129,9 @@ static bool validate_capabilities(const uint8_t *p, size_t n)
         uint8_t seen_measurements[TECLA_WIRE_V3_MAX_MEASUREMENTS] = {0};
         for (uint8_t j = 0U; j < count; ++j) {
             const uint8_t measurement = p[offset++];
-            if (measurement == 0U || measurement > 7U) return false;
+            if (measurement == 0U || measurement > TECLA_WIRE_V3_MAX_MEASUREMENTS ||
+                !measurement_matches_slot(slot, measurement))
+                return false;
             for (uint8_t k = 0U; k < j; ++k)
                 if (seen_measurements[k] == measurement) return false;
             seen_measurements[j] = measurement;
@@ -143,9 +162,14 @@ static bool validate_payload(uint8_t type, const uint8_t *p, size_t n)
     case TECLA_WIRE_V3_CAPABILITIES:
         return validate_capabilities(p, n);
     case TECLA_WIRE_V3_HEARTBEAT:
-        return n == 86U && mode_valid(p[4]) && p[5] <= 1U &&
+        return (n == 86U || n == 89U) && mode_valid(p[4]) && p[5] <= 1U &&
                (p[5] == 0U ? uuid_is_zero(p + 6U) : uuid_is_rfc4122(p + 6U)) &&
-               (bytes_are_zero(p + 22U, 32U) == bytes_are_zero(p + 54U, 32U));
+               (bytes_are_zero(p + 22U, 32U) == bytes_are_zero(p + 54U, 32U)) &&
+                (n == 86U ||
+                 (read_u16(p + 86U) == UINT16_MAX && p[88] == UINT8_MAX) ||
+                 (read_u16(p + 86U) < UINT16_MAX && p[88] == UINT8_MAX) ||
+                 (read_u16(p + 86U) >= 2000U && read_u16(p + 86U) <= 6000U &&
+                  p[88] <= 100U));
     case TECLA_WIRE_V3_TELEMETRY: {
         if (n < 83U || !mode_valid(p[4]) || p[5] > 5U || p[16] != 0U ||
             !sample_interval_valid(read_u16(p + 6U)) ||
@@ -156,7 +180,11 @@ static bool validate_payload(uint8_t type, const uint8_t *p, size_t n)
         for (uint8_t i = 0U; i < count; ++i) {
             const uint8_t *r = p + 83U + (size_t)i * 7U;
             const float value = read_f32(r + 3U);
-            if (!slot_code_valid(r[0]) || r[1] == 0U || r[1] > 7U ||
+            if (!slot_code_valid(r[0]) || r[1] == 0U ||
+                r[1] > TECLA_WIRE_V3_MAX_MEASUREMENTS ||
+                !measurement_matches_slot(r[0], r[1]) ||
+                (r[1] == TECLA_WIRE_V3_MEASUREMENT_DIAGNOSTIC_MILLIVOLTS &&
+                 (value < 0.0f || value >= 4096.0f)) ||
                 r[2] < 1U || r[2] > 5U || !isfinite(value)) return false;
             for (uint8_t j = 0U; j < i; ++j) {
                 const uint8_t *previous = p + 83U + (size_t)j * 7U;
@@ -199,11 +227,13 @@ static bool validate_payload(uint8_t type, const uint8_t *p, size_t n)
         return n == 66U && p[64] >= 1U && p[64] <= 2U &&
                ((p[64] == 1U) == (p[65] == 0U));
     case TECLA_WIRE_V3_MANAGEMENT_RESPONSE:
-        return n == 2U && p[0] >= TECLA_WIRE_V3_SAMPLE_REQUEST &&
+        return n == 6U && p[0] >= TECLA_WIRE_V3_SAMPLE_REQUEST &&
                p[0] <= TECLA_WIRE_V3_SAMPLE_SKIP &&
                ((p[0] == TECLA_WIRE_V3_SAMPLE_REQUEST) ==
                 (p[1] == TECLA_WIRE_V3_REASON_NONE)) &&
-                 p[1] <= TECLA_WIRE_V3_REASON_COMMAND_PENDING;
+                 p[1] <= TECLA_WIRE_V3_REASON_COMMAND_PENDING &&
+                 read_u32(p + 2U) >= management_response_minimum_wake_seconds() &&
+                 read_u32(p + 2U) <= 86400U;
     case TECLA_WIRE_V3_MANAGEMENT_ACK:
         return n == 3U && p[0] >= TECLA_WIRE_V3_SAMPLE_REQUEST &&
                p[0] <= TECLA_WIRE_V3_SAMPLE_SKIP &&
@@ -332,7 +362,9 @@ tecla_wire_v3_status_t tecla_wire_v3_encode_typed(
         memcpy(payload + 6U, m->last_applied_command_id, 16U);
         memcpy(payload + 22U, m->manifest_revision_applied, 32U);
         memcpy(payload + 54U, m->assignment_revision_applied, 32U);
-        payload_len = 86U;
+        write_u16(payload + 86U, m->battery_millivolts);
+        payload[88] = m->battery_percent;
+        payload_len = 89U;
         break;
     }
     case TECLA_WIRE_V3_TELEMETRY: {
@@ -413,7 +445,8 @@ tecla_wire_v3_status_t tecla_wire_v3_encode_typed(
     case TECLA_WIRE_V3_MANAGEMENT_RESPONSE:
         payload[0] = message->management_response.action;
         payload[1] = message->management_response.reason;
-        payload_len = 2U;
+        write_u32(payload + 2U, message->management_response.next_wake_interval_s);
+        payload_len = 6U;
         break;
     case TECLA_WIRE_V3_MANAGEMENT_ACK:
         payload[0] = message->management_ack.action;
@@ -460,6 +493,13 @@ tecla_wire_v3_status_t tecla_wire_v3_decode_typed(
         memcpy(m->last_applied_command_id, p + 6U, 16U);
         memcpy(m->manifest_revision_applied, p + 22U, 32U);
         memcpy(m->assignment_revision_applied, p + 54U, 32U);
+        if (view.payload_len == 89U) {
+            m->battery_millivolts = read_u16(p + 86U);
+            m->battery_percent = p[88];
+        } else {
+            m->battery_millivolts = UINT16_MAX;
+            m->battery_percent = UINT8_MAX;
+        }
         break;
     }
     case TECLA_WIRE_V3_TELEMETRY: {
@@ -531,6 +571,7 @@ tecla_wire_v3_status_t tecla_wire_v3_decode_typed(
     case TECLA_WIRE_V3_MANAGEMENT_RESPONSE:
         message_out->management_response.action = p[0];
         message_out->management_response.reason = p[1];
+        message_out->management_response.next_wake_interval_s = read_u32(p + 2U);
         break;
     case TECLA_WIRE_V3_MANAGEMENT_ACK:
         message_out->management_ack.action = p[0];

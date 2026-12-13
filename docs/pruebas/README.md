@@ -1,21 +1,26 @@
-# Pruebas y metodología
+# Pruebas y resultados del firmware
 
-## Dónde están
+## Ubicación
 
-- firmware/protocol/v3/tests/: serialización, tamaños y validación de wire v3.
-- firmware/gateway/tests/: cola, registro, manifiesto, diagnóstico y puentes del gateway.
-- firmware/nodo/tests/: identidad, configuración y políticas del nodo.
-- firmware/comun/operacion/: pruebas host de lógica compartida.
-- Pruebas/: prototipos y ensayos de banco independientes; no se compilan automáticamente como parte del firmware.
+- `Pruebas/Pasarela/`: pruebas host de la pasarela, organizadas por responsabilidad.
+- `firmware/nodo/tests/`: pruebas host de lectura, identidad, configuración y políticas del nodo.
+- `firmware/comun/operacion/`: lógica común host-testable.
+- `firmware/protocol/v3/tests/`: codec, despacho y escenarios del protocolo.
+- `Pruebas/Prueba_1` a los bancos bidireccionales: prototipos aislados; no se incorporan automáticamente al firmware operativo.
+- `Pruebas/Resultados/`: evidencia física fechada y alcance de cada corrida.
 
-## Cómo reportar evidencia
+Las pruebas unitarias permanecen junto al módulo que protegen. Este README es el índice de resultados y distingue host, build, placa y API/web.
 
-Separe siempre:
+## Resultado vigente — 11 de diciembre de 2026
 
-1. Implementado en código.
-2. Ejecutado y aprobado en host.
-3. Compilado con ESP-IDF para el target indicado.
-4. Probado en la placa y circuito reales.
-5. Documentado, pero aún no verificado.
+El informe [Nodo 4 + C5: comunicación continua y API](../../Pruebas/Resultados/Nodo4_C5_API_2026-12-11.md) confirma 11 ciclos consecutivos de 30 s: ESP-NOW llegó al C5, el C5 mantuvo la cola en cero y el sensor SEN0193 A0 generó porcentajes guardados en la API. A1 apareció desconectado; A2/A3 quedaron inválidos; la batería marcó 454 mV sin porcentaje. La imagen de prueba mantuvo el nodo despierto.
 
-Las pruebas host no reemplazan una compilación ESP-IDF, el enlace de radio, la comprobación de sensores ni la medición real de consumo. Consulte firmware/STATUS_CANDIDATO.md para resultados y bloqueos actuales.
+La corrida todavía no cierra calibración física, detección concluyente en A2/A3, batería, órdenes de modo, sueño/despertar, operación offline del manifiesto, Nodo 3 ni presentación visual del dashboard oficial.
+
+## Histórico
+
+Los informes del 7 y 8 de diciembre describen pruebas anteriores y no se deben combinar con el montaje/imagen del 11 de diciembre. Consulta el [índice de resultados](../../Pruebas/Resultados/README.md).
+
+## Criterio de reporte
+
+Distingue siempre entre código implementado, test host, build ESP-IDF, resultado de placa y resultado API/web. El éxito de una capa no demuestra la siguiente. No marques un sensor como conectado solo porque aparece en las capacidades o el manifiesto.

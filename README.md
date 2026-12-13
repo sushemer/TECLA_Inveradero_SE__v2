@@ -1,48 +1,44 @@
-# Sistema de monitoreo para invernadero - Versión 2
+# Sistema de monitoreo para invernadero
 
 ## Navegación rápida
 
 - [Mapa del repositorio y recorrido de una lectura](docs/arquitectura/00-mapa-del-repositorio.md): ubica nodo, gateway, protocolo, pruebas y límites.
 - [Estado real del firmware](firmware/STATUS_CANDIDATO.md): distingue código implementado, pruebas host y validación física pendiente.
+- [Inventario de hardware y evidencia visual](docs/manuales/inventario-hardware.md): equipos, pines de referencia, pruebas y fotos que faltan para cerrar el inventario físico.
 - [Índice de documentación](docs/README.md)
+- [Manuales por perfil](docs/manuales/README.md)
 - [Guía del firmware](firmware/README.md)
 
-El proyecto web y la API viven en el repositorio [CimaInvernadero](https://github.com/ClubTECLA/CimaInvernadero), separado de este firmware.
-Este repositorio corresponde a la **segunda versión del sistema de monitoreo para invernadero**, desarrollada como continuación y actualización del proyecto original.
+Este es el repositorio del firmware embebido. La web y la API están en el repositorio [CimaInvernadero](https://github.com/ClubTECLA/CimaInvernadero).
 
-La nueva versión busca mejorar la arquitectura del sistema, reducir el cableado, simplificar la comunicación entre dispositivos y facilitar la incorporación de nuevos sensores, nodos y funciones de control.
+La arquitectura actual busca mejorar la estructura del sistema, simplificar la comunicación y facilitar la incorporación de sensores y nodos.
 
-## Versión anterior
-El desarrollo previo del proyecto puede consultarse en el siguiente repositorio: [Repositorio de la versión anterior](https://github.com/sushemer/TECLA_Inveradero_SE)
+## Proyecto original
+El proyecto original puede consultarse en el repositorio [TECLA_Inveradero_SE](https://github.com/sushemer/TECLA_Inveradero_SE).
 
-Esta segunda versión reutiliza parte de la experiencia, estructura y componentes desarrollados anteriormente, pero incorpora cambios importantes en la arquitectura y en el alcance del sistema.
+El sistema actual reutiliza parte de la experiencia y componentes del proyecto original, con una arquitectura y un alcance actualizados.
 
-## Repositorio de la plataforma web
-La aplicación web se desarrolla a partir del repositorio existente de **CimaInvernadero**, en el cual continuarán realizándose las modificaciones relacionadas con la interfaz y la visualización de información: [Repositorio web CimaInvernadero](https://github.com/ClubTECLA/CimaInvernadero)
-
-Este repositorio contiene principalmente el desarrollo de los nodos ESP32, el gateway y la integración de la comunicación con el backend. La plataforma web, su presentación visual y las consultas de información se mantienen en el repositorio de CimaInvernadero.
+## Alcance de este repositorio
+Aquí se mantienen los proyectos ESP-IDF de nodos y gateway, el protocolo de radio, las pruebas de módulos y la documentación embebida. La interfaz, la API y las consultas web se trabajan en [CimaInvernadero](https://github.com/ClubTECLA/CimaInvernadero). Para distinguir código presente de funciones probadas en hardware, usa el [estado del candidato](firmware/STATUS_CANDIDATO.md).
 
 ## Objetivo actual
 Desarrollar una arquitectura distribuida basada principalmente en nodos ESP32 instalados en diferentes zonas del invernadero. Cada nodo deberá adquirir información de los sensores conectados, identificar el origen de las mediciones y transmitirlas hacia un dispositivo central.
 
 Además del monitoreo ambiental, la arquitectura deberá permitir la integración de actuadores cuando sean necesarios. Estos podrán ejecutar acciones locales, como activar o desactivar un ventilador, una bomba, una válvula u otro dispositivo de control, de acuerdo con las condiciones definidas para el sistema.
 
-Actualmente se contempla ESP-NOW como mecanismo de comunicación entre los nodos y el gateway debido a sus características de comunicación directa, bajo consumo y baja dependencia de la red Wi-Fi para cada punto de medición. La selección definitiva deberá validarse mediante pruebas de alcance, estabilidad, consumo y funcionamiento en las condiciones reales del invernadero.
+La comunicación de radio vigente usa ESP-NOW cuando se habilita en ambos equipos; la opción está apagada por defecto y requiere pruebas en placa. El formato anterior se conserva para compatibilidad y no es una versión distinta del producto.
 
 
 ## Componentes principales
-- ESP32
--- **Nodos:** realizan las lecturas de los sensores instalados en cada zona y transmiten la información al gateway.
-- **Gateway:**
--- Combinado
-- **Sensores ambientales:** permiten medir variables como temperatura, humedad, PAR y otras condiciones del invernadero.
-- **Actuadores:** podrán ejecutar acciones de control, como activar ventilación, bombas o válvulas, cuando formen parte del alcance aprobado.
-- **Backend:** recibe, valida y procesa la información enviada por el gateway.
-- **Base de datos:** almacena las mediciones, fechas, variables, nodos, sensores y zonas de origen para permitir consultas posteriores.
-- **Aplicación web:** permite visualizar las mediciones actuales, consultar el historial y organizar la información por nodo, sensor, variable o zona.
+- **Nodos ESP32:** leen los sensores habilitados en cada perfil y envían telemetría al gateway. El inventario contempla ESP32-C3 para los nodos 1–3 y ESP32-WROOM-32 para el nodo 4.
+- **Sensores:** DHT22 para temperatura y humedad; VEML7700 para iluminancia; SEN0193 mediante ADS1115 en el nodo 4. El nodo calcula humedad estimada en porcentaje solo con calibración y validación eléctrica por canal; los milivoltios quedan como diagnóstico local. El porcentaje sigue siendo experimental y no se debe usar para control de riego.
+- **Gateway:** Waveshare ESP32-C5-WIFI6-KIT-N16R8. Recibe ESP-NOW, ofrece una página local y, cuando se configura y habilita, se comunica con la API.
+- **Servidor y API:** reciben y validan las lecturas individuales, conservan la hora de recepción y deduplican reintentos.
+- **Aplicación web:** consulta el servidor para mostrar estados, lecturas e historial.
+- **Actuadores:** no forman parte del flujo activo de monitoreo descrito aquí; no se afirma que el control físico esté implementado.
 
 ## Funcionamiento ante fallos
-Cuando la comunicación se restablezca, el sistema deberá intentar recuperar automáticamente el envío de nuevas mediciones sin requerir el reinicio manual de los dispositivos. 
+El gateway conserva el punto de acceso local e intenta reconectar al router con pausas escalonadas; perder Wi-Fi no reinicia el microcontrolador. El nodo reintenta la comunicación y vuelve a dormir entre intentos fallidos. La cola de telemetría del gateway es temporal en RAM; consulta el estado candidato para sus límites y para saber qué sí sobrevive a un reinicio.
 
 ## Seguridad y confiabilidad
 - Los datos recibidos deberán validarse antes de almacenarse como mediciones correctas.
@@ -54,35 +50,35 @@ Cuando la comunicación se restablezca, el sistema deberá intentar recuperar au
 La base modular del gateway y los nodos se encuentra en [`firmware/`](firmware/):
 
 
-## Referencias técnicas para el firmware
+## Referencias técnicas
 
-Esta sección reúne documentación y repositorios que se utilizarán como referencia durante la implementación. Las referencias no significan que se vaya a copiar código directamente ni que el componente ya esté seleccionado de forma definitiva.
+Esta sección conserva referencias de diseño; no describe por sí sola el estado actual ni el inventario instalado. Para el estado comprobable, consulta [Estado real del firmware](firmware/STATUS_CANDIDATO.md).
 
 ### Comunicación entre nodo y gateway
-La comunicación principal propuesta es **ESP-NOW**:
+La ruta actual usa **ESP-NOW** cuando se habilita en Kconfig; la configuración de referencia la deja apagada. El 7 de diciembre se observaron recepciones físicas parciales entre el Nodo 4 y el C5 en dos imágenes de prueba separadas. Eso no valida comandos, estabilidad ni el recorrido hasta la API; consulta el [estado del candidato](firmware/STATUS_CANDIDATO.md). Las siguientes fuentes son referencias técnicas:
 - [ESP-NOW en la guía oficial de ESP-IDF](https://docs.espressif.com/projects/esp-idf/en/latest/esp32/api-reference/network/esp_now.html): API, peers, callbacks, envío, recepción y seguridad.
 - [Ejemplo oficial de ESP-NOW de ESP-IDF](https://github.com/espressif/esp-idf/tree/master/examples/wifi/espnow): referencia para inicialización de Wi-Fi, registro de callbacks, peers, secuencia, CRC y colas.
 - [Componente ESP-NOW de Espressif](https://github.com/espressif/esp-now): ejemplos adicionales para comunicación uno-a-muchos, muchos-a-muchos, pairing, seguridad, control y OTA.
 
-Se usará ESP-NOW porque permite que los nodos se comuniquen directamente con el gateway sin depender de que cada nodo tenga acceso a Internet. El gateway será el dispositivo encargado de combinar ESP-NOW con Wi-Fi y HTTPS hacia CimaInvernadero.
+ESP-NOW permite que los nodos se comuniquen directamente con el gateway sin Internet en cada nodo. El gateway combina esa radio con Wi-Fi y el cliente HTTP hacia CimaInvernadero cuando está configurado.
 
-El protocolo propio del proyecto se mantendrá en [`firmware/comun/protocolo/`](firmware/comun/protocolo/). Sobre ESP-NOW se agregarán validación de versión, tamaño, nodo de origen, secuencia, CRC, ACK, reintentos y política de duplicados.
+El formato de radio actual está en [`firmware/protocol/v3/`](firmware/protocol/v3/); `firmware/comun/protocolo/` conserva el formato heredado. El identificador interno `v3` nombra el formato de trama, no una versión del producto. La ruta actual incorpora validación, secuencias, ACK y reintentos; consulta el estado candidato para distinguir código de pruebas de placa.
 
 ### DHT22: temperatura y humedad relativa
-El DHT22 será la referencia inicial para temperatura y humedad relativa, debido a que ya se utilizó en la versión anterior del firmware y el backend ya contempla esos tipos de dato.
+El firmware del nodo incluye la lectura del DHT22 para temperatura y humedad relativa. Cada build habilita el sensor por separado; la prueba física de ADS/SEN0193 del Nodo 4 lo dejó desactivado, así que no demuestra su estado en esa imagen.
 
 - [Driver DHT22 para ESP-IDF](https://github.com/fernandorpardo/DHT22_ESP-IDF): referencia externa para la temporización y lectura del dispositivo.
 - [Repositorio anterior del firmware](https://github.com/sushemer/TECLA_Inveradero_SE): contiene la lectura, validación, checksum, límites físicos y cálculo de VPD usados como punto de partida.
 
-El driver definitivo deberá aislarse de la aplicación. Una lectura inválida no deberá detener el nodo ni invalidar automáticamente las lecturas de otros sensores.
+Una lectura inválida no debe detener el nodo ni invalidar automáticamente las lecturas de otros sensores. La presencia del controlador en el código no demuestra que el sensor esté cableado o probado en cada unidad.
 
-### Humedad del suelo
-La humedad del suelo se tratará inicialmente como una medición analógica, salvo que el modelo final del sensor requiera otro protocolo. La lectura deberá incluir calibración del sensor seco/húmedo, límites, filtrado y detección de desconexión.
+### SEN0193: porcentaje estimado y diagnóstico local
+El nodo lee las entradas del SEN0193 mediante ADS1115, filtra varias conversiones y valida por canal. Solo transmite al gateway una humedad estimada en porcentaje cuando las referencias y la separación eléctrica del canal están confirmadas. Los mV se conservan en el log local; el gateway no recibe mV como humedad. La calibración por sonda y la validación física todavía limitan la confianza del porcentaje. Consulte el [resultado de banco del Nodo 4](Pruebas/Resultados/Nodo4_SEN0193_2026-12-07.md) y el [estado candidato del firmware](firmware/STATUS_CANDIDATO.md).
 
 - [Ejemplo oficial de ADC de ESP-IDF](https://github.com/espressif/esp-idf/tree/master/examples/peripherals/adc/oneshot_read): referencia para ADC one-shot y calibración.
 - [Ejemplo oficial de ADC continuo de ESP-IDF](https://github.com/espressif/esp-idf/tree/master/examples/peripherals/adc/continuous_read): referencia si posteriormente se requieren muestras frecuentes o procesamiento por bloques.
 
-El modelo concreto del sensor de humedad del suelo, su circuito de acondicionamiento, GPIO, rango eléctrico y curva de calibración quedan pendientes de confirmar con el hardware disponible. No se debe asumir que el porcentaje mostrado por un sensor resistivo barato representa directamente humedad volumétrica.
+El SEN0193 está identificado y se lee por ADS1115 en el perfil del Nodo 4. Las referencias de humedad y el indicador eléctrico se configuran por canal; la prueba física del 7 de diciembre solo aceptó el porcentaje estimado de A3 y dejó A0–A2 sin publicar. Revisa el [informe por canal](Pruebas/Resultados/Nodo4_SEN0193_2026-12-07.md). El porcentaje es experimental, específico de la calibración de cada sonda y no equivale a humedad volumétrica.
 
 ### Luz ambiental y PAR
 La medición de luz debe distinguir entre **iluminancia** en lux y **PAR/PPFD** para radiación útil fotosintéticamente. No son magnitudes intercambiables.
@@ -91,7 +87,7 @@ La medición de luz debe distinguir entre **iluminancia** en lux y **PAR/PPFD** 
 - [Ejemplo de implementación BH1750 para ESP32/ESP-IDF](https://github.com/kimsniper/BH1750): referencia de conexión I2C y lectura en lux.
 - [Ejemplos oficiales de I2C de ESP-IDF](https://github.com/espressif/esp-idf/tree/master/examples/peripherals/i2c): referencia para inicialización del bus y manejo de dispositivos I2C.
 
-El BH1750 puede ser útil para luz ambiental, pero no debe documentarse como sensor PAR sin validar su respuesta espectral y el método de conversión. El sensor PAR definitivo y su unidad de almacenamiento siguen pendientes.
+El perfil actual usa VEML7700 para iluminancia en lux; lux no equivale a PAR/PPFD. El BH1750 de las referencias anteriores es solo una alternativa de diseño, no el sensor que se debe asumir instalado. El sensor PAR definitivo y su unidad de almacenamiento siguen pendientes.
 
 ### Wi-Fi, backend y componentes ESP-IDF
 - [Repositorio oficial de ESP-IDF](https://github.com/espressif/esp-idf): framework, ejemplos y versiones compatibles con el chip seleccionado.
@@ -117,8 +113,8 @@ Deep-sleep no debe activarse antes de definir qué datos deben conservarse en RT
 ### Estado de las referencias
 | Tema | Referencia inicial | Estado del proyecto |
 |---|---|---|
-| Nodo-gateway | ESP-NOW oficial de Espressif | Propuesto; falta validar alcance y estabilidad en el invernadero |
-| Temperatura/humedad | DHT22 | Base inicial; falta implementar driver modular |
-| Humedad del suelo | ADC de ESP-IDF | Modelo y calibración pendientes |
-| Luz ambiental | BH1750/I2C | Referencia; no equivale automáticamente a PAR |
+| Nodo-gateway | ESP-NOW oficial de Espressif | Recepción física parcial en banco; faltan comandos, estabilidad y API |
+| Temperatura/humedad | DHT22 | Lectura implementada; validar por build y unidad |
+| Humedad del suelo | SEN0193 por ADS1115 | Cuatro canales leídos en banco; solo A3 produjo porcentaje estimado; calibración y conexión física siguen en validación |
+| Luz ambiental | VEML7700/I²C | Perfil implementado para lux; no equivale automáticamente a PAR |
 | Ahorro de energía | modem-sleep, auto light-sleep o deep-sleep | Depende de alimentación e intervalo |

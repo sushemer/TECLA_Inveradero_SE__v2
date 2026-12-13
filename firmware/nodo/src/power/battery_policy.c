@@ -2,6 +2,8 @@
 
 #include <math.h>
 
+#include "../../../comun/operacion/battery_cadence.h"
+
 tecla_battery_interval_decision_t tecla_battery_interval_for_percent(
     bool measurement_valid,
     float battery_percent,
@@ -11,24 +13,14 @@ tecla_battery_interval_decision_t tecla_battery_interval_for_percent(
         return TECLA_BATTERY_INTERVAL_INVALID_ARGUMENT;
     }
     *interval_seconds_out = 0U;
-    if (!measurement_valid) {
-        return TECLA_BATTERY_INTERVAL_NO_MEASUREMENT;
-    }
+    if (!measurement_valid) return TECLA_BATTERY_INTERVAL_NO_MEASUREMENT;
     if (!isfinite(battery_percent) || battery_percent < 0.0f ||
         battery_percent > 100.0f) {
         return TECLA_BATTERY_INTERVAL_INVALID_PERCENT;
     }
-
-    if (battery_percent > 50.0f) {
-        *interval_seconds_out = 600U;
-    } else if (battery_percent > 25.0f) {
-        *interval_seconds_out = 1200U;
-    } else if (battery_percent > 10.0f) {
-        *interval_seconds_out = 2400U;
-    } else {
-        *interval_seconds_out = 3600U;
-    }
-    return TECLA_BATTERY_INTERVAL_SELECTED;
+    return tecla_battery_cadence_for_percent(true, battery_percent,
+        interval_seconds_out) ? TECLA_BATTERY_INTERVAL_SELECTED
+                              : TECLA_BATTERY_INTERVAL_INVALID_PERCENT;
 }
 
 static int interval_index(uint32_t interval_seconds)

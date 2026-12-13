@@ -158,6 +158,7 @@ tecla_wire_v3_dispatch_status_t tecla_wire_v3_gateway_dispatch_management(
     const uint8_t source_mac[TECLA_WIRE_V3_MAC_BYTES],
     const uint8_t *heartbeat_frame, size_t heartbeat_len,
     uint8_t decision_reason,
+    uint32_t next_wake_interval_seconds,
     uint8_t *response_action_out,
     uint8_t *response_reason_out,
     tecla_wire_v3_ack_send_fn send_response,
@@ -166,6 +167,8 @@ tecla_wire_v3_dispatch_status_t tecla_wire_v3_gateway_dispatch_management(
     if (gateway == NULL || source_mac == NULL || heartbeat_frame == NULL ||
         response_action_out == NULL || response_reason_out == NULL ||
         send_response == NULL ||
+        next_wake_interval_seconds < 30U ||
+        next_wake_interval_seconds > 86400U ||
         (decision_reason != TECLA_WIRE_V3_REASON_NONE &&
          decision_reason != TECLA_WIRE_V3_REASON_SAMPLE_NOT_DUE &&
          decision_reason != TECLA_WIRE_V3_REASON_NODE_INACTIVE &&
@@ -206,13 +209,13 @@ tecla_wire_v3_dispatch_status_t tecla_wire_v3_gateway_dispatch_management(
         ? TECLA_WIRE_V3_REASON_SAMPLE_NOT_DUE : decision_reason;
     if (message.heartbeat.effective_mode == 2U) {
         reason = TECLA_WIRE_V3_REASON_NODE_INACTIVE;
-    } else if (message.heartbeat.effective_mode == 3U) {
-        reason = TECLA_WIRE_V3_REASON_NODE_MAINTENANCE;
-    } else if (message.heartbeat.effective_mode == 1U &&
+    } else if ((message.heartbeat.effective_mode == 1U ||
+                message.heartbeat.effective_mode == 3U) &&
                decision_reason == TECLA_WIRE_V3_REASON_NONE) {
         action = TECLA_WIRE_V3_SAMPLE_REQUEST;
         reason = TECLA_WIRE_V3_REASON_NONE;
-    } else if (message.heartbeat.effective_mode != 1U) {
+    } else if (message.heartbeat.effective_mode != 1U &&
+               message.heartbeat.effective_mode != 3U) {
         reason = TECLA_WIRE_V3_REASON_INVALID_NODE_MODE;
     }
 
@@ -221,6 +224,8 @@ tecla_wire_v3_dispatch_status_t tecla_wire_v3_gateway_dispatch_management(
     tecla_wire_v3_message_t response_message = {0};
     response_message.management_response.action = action;
     response_message.management_response.reason = reason;
+    response_message.management_response.next_wake_interval_s =
+        next_wake_interval_seconds;
     tecla_wire_v3_management_session_t next = {0};
     next.valid = true;
     memcpy(next.boot_id, header.boot_id, sizeof(next.boot_id));
@@ -322,10 +327,11 @@ tecla_wire_v3_dispatch_status_t tecla_wire_v3_gateway_dispatch_frame(
 
     if (gateway->queue_count >= TECLA_WIRE_V3_VOLATILE_QUEUE_CAPACITY) {
         gateway->overflow_count++;
-        const tecla_wire_v3_dispatch_status_t ack = send_telemetry_ack(
-            &received, 3U, 11U, send_ack, send_context, source_mac);
-        return ack == TECLA_WIRE_V3_DISPATCH_ACCEPTED
-            ? TECLA_WIRE_V3_DISPATCH_CACHE_FULL : ack;
+        const uint8_t evict_index = gateway->queue_head_in_flight ? 1U : 0U;
+        const size_t following_count = (size_t)gateway->queue_count - evict_index - 1U;
+        memmove(&gateway->queue[evict_index], &gateway->queue[evict_index + 1U],
+                following_count * sizeof(gateway->queue[0]));
+        gateway->queue_count--;
     }
 
     tecla_wire_v3_buffered_telemetry_t *stored = &gateway->queue[gateway->queue_count];
@@ -387,5 +393,26 @@ tecla_wire_v3_dispatch_status_t tecla_wire_v3_gateway_queue_ack_head(
     }
     gateway->queue_count--;
     memset(&gateway->queue[gateway->queue_count], 0, sizeof(gateway->queue[0]));
+    gateway->queue_head_in_flight = false;
+    return TECLA_WIRE_V3_DISPATCH_ACCEPTED;
+}
+
+tecla_wire_v3_dispatch_status_t tecla_wire_v3_gateway_queue_set_head_in_flight(
+    tecla_wire_v3_gateway_dispatch_t *gateway,
+    uint32_t firmware_node_id,
+    const uint8_t boot_id[16],
+    uint32_t seq,
+    bool in_flight)
+{
+    if (gateway == NULL || boot_id == NULL || firmware_node_id == 0U || seq == 0U)
+        return TECLA_WIRE_V3_DISPATCH_INVALID_ARGUMENT;
+    if (gateway->queue_count == 0U) return TECLA_WIRE_V3_DISPATCH_QUEUE_EMPTY;
+    tecla_wire_v3_frame_view_t head;
+    const tecla_wire_v3_buffered_telemetry_t *record = &gateway->queue[0];
+    if (tecla_wire_v3_decode(record->frame, record->frame_len, &head) != TECLA_WIRE_V3_OK ||
+        head.header.firmware_node_id != firmware_node_id || head.header.seq != seq ||
+        memcmp(head.header.boot_id, boot_id, sizeof(head.header.boot_id)) != 0)
+        return TECLA_WIRE_V3_DISPATCH_HEAD_MISMATCH;
+    gateway->queue_head_in_flight = in_flight;
     return TECLA_WIRE_V3_DISPATCH_ACCEPTED;
 }

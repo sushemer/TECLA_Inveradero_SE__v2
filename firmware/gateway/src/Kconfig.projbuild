@@ -1,0 +1,348 @@
+menu "TECLA gateway"
+
+menu "Wi-Fi y canales"
+
+comment "Nombre y contraseña del router: página local del gateway; se guardan en NVS."
+
+config TECLA_GATEWAY_WIFI_COUNTRY_CODE
+	string "País donde se instalará el gateway (código ISO)"
+	default "MX"
+	help
+	  Código ISO de dos letras, en mayúsculas. Debe coincidir con el país
+	  configurado en cada nodo. Define los canales que el equipo puede usar.
+	  Si el equipo cambia de país, revise el rango y vuelva a compilar gateway
+	  y nodos.
+
+config TECLA_GATEWAY_WIFI_24GHZ_ONLY
+	bool "Limitar Wi-Fi y ESP-NOW a 2.4 GHz"
+	default y
+	help
+	  Mantiene el gateway en 2.4 GHz para que pueda comunicarse con los nodos
+	  ESP32-C3 y ESP32 clásicos, que no usan 5 GHz. Desactívelo solo si todos
+	  los nodos ESP-NOW también admiten 5 GHz.
+
+config TECLA_GATEWAY_ESPNOW_FALLBACK_CHANNEL
+	int "Canal de respaldo sin conexión al router"
+	range 1 14
+	default 1
+	help
+	  Se usa para iniciar el punto de acceso local y ESP-NOW mientras el router
+	  no está conectado. Al asociarse al Wi-Fi, el gateway sigue el canal real
+	  del router y esta opción deja de ser el canal activo. Elija un canal
+	  permitido en el país configurado arriba. Si se usará sin router, incluya
+	  este canal dentro del rango de búsqueda configurado en todos los nodos.
+
+config TECLA_GATEWAY_WIFI_INITIAL_CONNECT_TIMEOUT_MS
+	int "Espera inicial para conectar al router (ms)"
+	range 10000 180000
+	default 60000
+	help
+	  Tiempo máximo que espera el arranque antes de dejar disponible el panel
+	  local y continuar los reintentos en segundo plano.
+
+config TECLA_GATEWAY_WIFI_RECONNECT_TIMEOUT_MS
+	int "Tiempo máximo de cada reintento Wi-Fi (ms)"
+	range 5000 120000
+	default 15000
+	help
+	  Duración máxima de cada intento de asociación antes de esperar el siguiente.
+
+config TECLA_GATEWAY_WIFI_RETRY_BASE_MS
+	int "Pausa inicial entre reintentos Wi-Fi (ms)"
+	range 10000 300000
+	default 60000
+	help
+	  El retraso crece al duplicarse cada vez que falla, hasta el máximo configurado.
+
+config TECLA_GATEWAY_WIFI_RETRY_MAX_MS
+	int "Pausa máxima entre reintentos Wi-Fi (ms)"
+	range 60000 1800000
+	default 300000
+	help
+	  Limita la espera escalonada entre intentos. Si configura este máximo por
+	  debajo de la pausa inicial, el código usará el máximo como límite efectivo.
+
+endmenu
+
+menu "Punto de acceso local (SoftAP)"
+
+comment "El gateway mantiene este punto de acceso para ofrecer su página local."
+
+config TECLA_GATEWAY_LOCAL_AP_SSID
+	string "Nombre de la red local del gateway"
+	default "TECLA-Gateway"
+	help
+	  Nombre que aparecerá en el teléfono o computadora al buscar redes Wi-Fi.
+	  No es el nombre de la red del router. Debe tener entre 1 y 32 caracteres.
+	  El canal inicial se configura en "Wi-Fi y canales" y al conectarse al
+	  router se comparte el canal que usa esa red.
+
+config TECLA_GATEWAY_LOCAL_AP_MAX_CONNECTIONS
+	int "Máximo de equipos conectados a la página local"
+	range 1 4
+	default 4
+	help
+	  Limita cuántos teléfonos o computadoras pueden conectarse a la vez al
+	  punto de acceso. El límite se mantiene entre 1 y 4 para conservar el
+	  comportamiento y los recursos previstos para esta placa.
+
+comment "Clave WPA2 secreta: src/configuracion/gateway_config.local.h (no usar sdkconfig)."
+comment "La página local usa 192.168.4.1; la configuración de red es fija."
+
+endmenu
+
+menu "Indicador RGB del gateway"
+
+config TECLA_GATEWAY_STATUS_LED_ENABLE
+	bool "Mostrar estados en el LED RGB integrado"
+	default y
+	help
+	  Controla el LED direccionable WS2812B de la placa Waveshare ESP32-C5-WIFI6-KIT.
+	  Si se usa otra placa o el pin está ocupado, desactive esta opción.
+
+config TECLA_GATEWAY_STATUS_LED_BRIGHTNESS
+	int "Brillo máximo del indicador (8-96 de 255)"
+	depends on TECLA_GATEWAY_STATUS_LED_ENABLE
+	range 8 96
+	default 64
+	help
+	  Limita el brillo del único LED RGB. El control se hace por GPIO27 en la
+	  placa Waveshare indicada. El rango acotado evita encenderlo a brillo máximo.
+
+endmenu
+
+menu "Servidor central"
+
+config TECLA_GATEWAY_SQL_ID
+	int "ID del gateway registrado en el servidor"
+	range 0 2147483647
+	default 0
+	help
+	  Copie el ID numérico que entrega la plataforma al registrar este gateway.
+	  Cero significa que todavía no se configuró. Este ID no es secreto; la clave
+	  de acceso del API permanece en gateway_config.local.h.
+
+comment "Clave del API secreta: src/configuracion/gateway_config.local.h (no usar sdkconfig)."
+
+config TECLA_GATEWAY_API_BASE_URL
+	string "Dirección inicial del API (vacía = no enviar al servidor)"
+	default ""
+	help
+	  Ejemplo: https://servidor.example/api. No incluya usuario, contraseña,
+	  query ni fragmento. Es el valor inicial: la página local puede cambiarlo y
+	  guardar el nuevo valor en NVS. SSID y contraseña del router también se
+	  configuran allí. No ponga contraseñas en menuconfig.
+
+endmenu
+
+menu "Comunicación con nodos"
+
+config TECLA_GATEWAY_ESPNOW_NODES_ENABLE
+	bool "Comunicar el gateway con los nodos por ESP-NOW"
+	depends on ESP_WIFI_ENABLED
+	default n
+	help
+	  Activa recepción de nodos vinculados, sincronización de su configuración,
+	  envío de lecturas y órdenes. Debe activarse también en cada nodo que usará
+	  este gateway. La página local sigue disponible aunque se desactive esta
+	  opción. No activa el cifrado de radio.
+
+config TECLA_GATEWAY_TEST_FAST_CADENCE_30S
+	bool "Prueba de banco: recibir lecturas rápidas"
+	depends on TECLA_GATEWAY_ESPNOW_NODES_ENABLE
+	default n
+	help
+	  Habilita la ruta de prueba rápida. El intervalo lo decide el manifiesto del
+	  servidor y admite valores de 30 a 65535 segundos. De forma predeterminada
+	  conserva las lecturas localmente; la opción siguiente habilita el envío al
+	  API. Desactive ambas opciones para la instalación normal.
+
+config TECLA_GATEWAY_TEST_FAST_CADENCE_SEND_API
+	bool "Enviar al API las lecturas de prueba de 30 segundos"
+	depends on TECLA_GATEWAY_TEST_FAST_CADENCE_30S
+	default n
+	help
+	  Habilita el POST de las lecturas recibidas al API configurado. El gateway
+	  usa la URL de esta compilación para la prueba y no cambia la URL guardada
+	  en NVS. El intervalo de cada nodo se envía como parte de la telemetría.
+
+config TECLA_GATEWAY_TEST_USE_COMPILED_WIFI
+	bool "Usar Wi-Fi privada de gateway_config.local.h durante esta prueba"
+	depends on TECLA_GATEWAY_TEST_FAST_CADENCE_SEND_API
+	default n
+	help
+	  Solo para pruebas de banco. Copia a RAM el SSID y contraseña definidos en
+	  gateway_config.local.h e ignora la Wi-Fi de NVS durante este arranque.
+	  No imprime ni guarda las credenciales y no modifica NVS.
+
+endmenu
+
+menu "Simulación local de nodos"
+depends on TECLA_GATEWAY_TEST_FAST_CADENCE_30S
+
+config TECLA_GATEWAY_TEST_OFFLINE_MANIFEST
+	bool "Usar asignaciones temporales para nodo 2 y nodo 4"
+	default n
+	help
+	  Solo para pruebas locales sin API. Usa IDs de sensores sintéticos para
+	  solicitar y mostrar lecturas de los nodos 2 y 4. La copia existe solo en
+	  RAM, no se guarda en NVS y el envío central queda desactivado. Desactívelo
+	  antes de sincronizar el gateway con un servidor real.
+
+endmenu
+menu "Cadencia por batería de los nodos"
+depends on TECLA_GATEWAY_ESPNOW_NODES_ENABLE
+
+comment "Use los mismos valores en nodos y gateway. Los cortes deben cumplir superior > medio > bajo."
+
+config TECLA_BATTERY_HIGH_THRESHOLD_PERCENT
+	int "Corte superior de batería (%)"
+	range 1 99
+	default 50
+	help
+	  Por encima de este porcentaje se usa el intervalo de batería alta.
+
+config TECLA_BATTERY_MID_THRESHOLD_PERCENT
+	int "Corte medio de batería (%)"
+	range 1 98
+	default 25
+	help
+	  De este corte hasta el corte superior se usa el intervalo de batería media.
+
+config TECLA_BATTERY_LOW_THRESHOLD_PERCENT
+	int "Corte bajo de batería (%)"
+	range 0 97
+	default 10
+	help
+	  De este corte hasta el corte medio se usa el intervalo de batería baja.
+	  En este corte o por debajo se usa el intervalo crítico.
+
+choice TECLA_BATTERY_HIGH_INTERVAL_CHOICE
+	prompt "Intervalo con batería alta"
+	default TECLA_BATTERY_HIGH_INTERVAL_10
+
+config TECLA_BATTERY_HIGH_INTERVAL_10
+	bool "10 minutos"
+config TECLA_BATTERY_HIGH_INTERVAL_20
+	bool "20 minutos"
+config TECLA_BATTERY_HIGH_INTERVAL_40
+	bool "40 minutos"
+config TECLA_BATTERY_HIGH_INTERVAL_60
+	bool "60 minutos"
+
+endchoice
+
+config TECLA_BATTERY_HIGH_INTERVAL_SECONDS
+	int
+	default 600 if TECLA_BATTERY_HIGH_INTERVAL_10
+	default 1200 if TECLA_BATTERY_HIGH_INTERVAL_20
+	default 2400 if TECLA_BATTERY_HIGH_INTERVAL_40
+	default 3600 if TECLA_BATTERY_HIGH_INTERVAL_60
+
+choice TECLA_BATTERY_MID_INTERVAL_CHOICE
+	prompt "Intervalo con batería media"
+	default TECLA_BATTERY_MID_INTERVAL_20
+
+config TECLA_BATTERY_MID_INTERVAL_10
+	bool "10 minutos"
+	depends on TECLA_BATTERY_HIGH_INTERVAL_10
+config TECLA_BATTERY_MID_INTERVAL_20
+	bool "20 minutos"
+	depends on TECLA_BATTERY_HIGH_INTERVAL_10 || TECLA_BATTERY_HIGH_INTERVAL_20
+config TECLA_BATTERY_MID_INTERVAL_40
+	bool "40 minutos"
+	depends on TECLA_BATTERY_HIGH_INTERVAL_10 || TECLA_BATTERY_HIGH_INTERVAL_20 || TECLA_BATTERY_HIGH_INTERVAL_40
+config TECLA_BATTERY_MID_INTERVAL_60
+	bool "60 minutos"
+
+endchoice
+
+config TECLA_BATTERY_MID_INTERVAL_SECONDS
+	int
+	default 600 if TECLA_BATTERY_MID_INTERVAL_10
+	default 1200 if TECLA_BATTERY_MID_INTERVAL_20
+	default 2400 if TECLA_BATTERY_MID_INTERVAL_40
+	default 3600 if TECLA_BATTERY_MID_INTERVAL_60
+
+choice TECLA_BATTERY_LOW_INTERVAL_CHOICE
+	prompt "Intervalo con batería baja"
+	default TECLA_BATTERY_LOW_INTERVAL_40
+
+config TECLA_BATTERY_LOW_INTERVAL_10
+	bool "10 minutos"
+	depends on TECLA_BATTERY_MID_INTERVAL_10
+config TECLA_BATTERY_LOW_INTERVAL_20
+	bool "20 minutos"
+	depends on TECLA_BATTERY_MID_INTERVAL_10 || TECLA_BATTERY_MID_INTERVAL_20
+config TECLA_BATTERY_LOW_INTERVAL_40
+	bool "40 minutos"
+	depends on TECLA_BATTERY_MID_INTERVAL_10 || TECLA_BATTERY_MID_INTERVAL_20 || TECLA_BATTERY_MID_INTERVAL_40
+config TECLA_BATTERY_LOW_INTERVAL_60
+	bool "60 minutos"
+
+endchoice
+
+config TECLA_BATTERY_LOW_INTERVAL_SECONDS
+	int
+	default 600 if TECLA_BATTERY_LOW_INTERVAL_10
+	default 1200 if TECLA_BATTERY_LOW_INTERVAL_20
+	default 2400 if TECLA_BATTERY_LOW_INTERVAL_40
+	default 3600 if TECLA_BATTERY_LOW_INTERVAL_60
+
+choice TECLA_BATTERY_CRITICAL_INTERVAL_CHOICE
+	prompt "Intervalo con batería crítica"
+	default TECLA_BATTERY_CRITICAL_INTERVAL_60
+
+config TECLA_BATTERY_CRITICAL_INTERVAL_10
+	bool "10 minutos"
+	depends on TECLA_BATTERY_LOW_INTERVAL_10
+config TECLA_BATTERY_CRITICAL_INTERVAL_20
+	bool "20 minutos"
+	depends on TECLA_BATTERY_LOW_INTERVAL_10 || TECLA_BATTERY_LOW_INTERVAL_20
+config TECLA_BATTERY_CRITICAL_INTERVAL_40
+	bool "40 minutos"
+	depends on TECLA_BATTERY_LOW_INTERVAL_10 || TECLA_BATTERY_LOW_INTERVAL_20 || TECLA_BATTERY_LOW_INTERVAL_40
+config TECLA_BATTERY_CRITICAL_INTERVAL_60
+	bool "60 minutos"
+
+endchoice
+
+config TECLA_BATTERY_CRITICAL_INTERVAL_SECONDS
+	int
+	default 600 if TECLA_BATTERY_CRITICAL_INTERVAL_10
+	default 1200 if TECLA_BATTERY_CRITICAL_INTERVAL_20
+	default 2400 if TECLA_BATTERY_CRITICAL_INTERVAL_40
+	default 3600 if TECLA_BATTERY_CRITICAL_INTERVAL_60
+
+endmenu
+
+menu "Promedios locales de lecturas"
+depends on TECLA_GATEWAY_ESPNOW_NODES_ENABLE
+
+config TECLA_GATEWAY_AVERAGE_WINDOW_SAMPLES
+	int "Muestras recientes que conserva por medición"
+	range 3 5
+	default 5
+	help
+	  Es la cantidad máxima reciente usada para la media local en RAM. Las
+	  lecturas individuales siguen su propio flujo y no se reemplazan.
+
+config TECLA_GATEWAY_AVERAGE_TRIM_MIN_SAMPLES
+	int "Mínimo de muestras para excluir los dos extremos"
+	range 3 TECLA_GATEWAY_AVERAGE_WINDOW_SAMPLES
+	default 3
+	help
+	  Con menos muestras que este valor, promedia todas las disponibles. Al llegar
+	  a este mínimo, excluye una lectura menor y una mayor antes de promediar.
+
+config TECLA_GATEWAY_AVERAGE_RETENTION_CADENCES
+	int "Cadencias del nodo antes de vencer cada muestra"
+	range 1 24
+	default 5
+	help
+	  La muestra vence después de este número de intervalos anunciados por el
+	  nodo. No espera a que venza para mostrar una media parcial.
+
+endmenu
+
+endmenu

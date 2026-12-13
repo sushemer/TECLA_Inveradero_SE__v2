@@ -64,21 +64,41 @@ static size_t typed_roundtrip(tecla_wire_v3_header_t *header,
 int main(void)
 {
     tecla_wire_v3_header_t h; uint8_t p[222]={0};
+    uint8_t cadence_frame[TECLA_WIRE_V3_MAX_FRAME_SIZE];
+    size_t cadence_frame_len = 0U;
 
     init_header(&h,TECLA_WIRE_V3_CAPABILITIES);
     p[0]=8U; size_t o=1U;
     for (uint8_t s=1U;s<=8U;++s) { p[o++]=s; p[o++]=7U; for(uint8_t m=1U;m<=7U;++m)p[o++]=m; }
     roundtrip(&h,p,o,101U);
 
-    init_header(&h,TECLA_WIRE_V3_HEARTBEAT); memset(p,0,86U); p[4]=1U;
+    init_header(&h,TECLA_WIRE_V3_HEARTBEAT); memset(p,0,89U); p[4]=1U;
     p[22]=0x12U;p[54]=0x34U;
-    roundtrip(&h,p,86U,114U);
+    put_u16(p+86U,UINT16_MAX);p[88]=UINT8_MAX;
+    roundtrip(&h,p,89U,117U);
 
     init_header(&h,TECLA_WIRE_V3_TELEMETRY); memset(p,0,139U);
     p[4]=1U; p[5]=1U; put_u16(p+6U,600U); p[16]=0U; p[17]=255U; p[18]=8U;
     for(size_t i=19U;i<83U;++i)p[i]=(uint8_t)(i-18U);
     for(uint8_t i=0U;i<8U;++i){uint8_t *r=p+83U+(size_t)i*7U;r[0]=(uint8_t)(i+1U);r[1]=1U;r[2]=1U;put_float(r+3U,(float)i+0.5f);}
     roundtrip(&h,p,139U,167U);
+    put_u16(p + 6U, 30U);
+    assert(tecla_wire_v3_encode(&h, p, 139U, cadence_frame,
+                                sizeof(cadence_frame), &cadence_frame_len) ==
+           TECLA_WIRE_V3_OK);
+    put_u16(p + 6U, 31U);
+    assert(tecla_wire_v3_encode(&h, p, 139U, cadence_frame,
+                                sizeof(cadence_frame), &cadence_frame_len) ==
+           TECLA_WIRE_V3_OK);
+    put_u16(p + 6U, UINT16_MAX);
+    assert(tecla_wire_v3_encode(&h, p, 139U, cadence_frame,
+                                sizeof(cadence_frame), &cadence_frame_len) ==
+           TECLA_WIRE_V3_OK);
+    put_u16(p + 6U, 29U);
+    assert(tecla_wire_v3_encode(&h, p, 139U, cadence_frame,
+                                sizeof(cadence_frame), &cadence_frame_len) ==
+           TECLA_WIRE_V3_ERR_FIELD);
+    put_u16(p + 6U, 600U);
 
     init_header(&h,TECLA_WIRE_V3_TELEMETRY_ACK); p[0]=1U;p[1]=0U;
     roundtrip(&h,p,2U,30U);
@@ -101,7 +121,20 @@ int main(void)
 
     init_header(&h,TECLA_WIRE_V3_MANAGEMENT_RESPONSE);
     p[0]=TECLA_WIRE_V3_SAMPLE_REQUEST;p[1]=TECLA_WIRE_V3_REASON_NONE;
-    roundtrip(&h,p,2U,30U);
+    put_u32(p+2U,600U);
+    roundtrip(&h,p,6U,34U);
+    put_u32(p + 2U, 30U);
+    assert(tecla_wire_v3_encode(&h, p, 6U, cadence_frame,
+                                sizeof(cadence_frame), &cadence_frame_len) ==
+           TECLA_WIRE_V3_OK);
+    put_u32(p + 2U, 29U);
+    assert(tecla_wire_v3_encode(&h, p, 6U, cadence_frame,
+                                sizeof(cadence_frame), &cadence_frame_len) ==
+           TECLA_WIRE_V3_ERR_FIELD);
+    put_u32(p + 2U, 65535U);
+    assert(tecla_wire_v3_encode(&h, p, 6U, cadence_frame,
+                                sizeof(cadence_frame), &cadence_frame_len) ==
+           TECLA_WIRE_V3_OK);
     init_header(&h,TECLA_WIRE_V3_MANAGEMENT_ACK);
     p[0]=TECLA_WIRE_V3_SAMPLE_REQUEST;p[1]=TECLA_WIRE_V3_MANAGEMENT_ACK_RECEIVED;p[2]=0U;
     roundtrip(&h,p,3U,31U);
@@ -114,14 +147,15 @@ int main(void)
     assert(tecla_wire_v3_encode(&h,p,222U,frame,249U,&frame_len)==TECLA_WIRE_V3_ERR_FIELD);
     assert(tecla_wire_v3_encode(&h,p,223U,frame,sizeof(frame),&frame_len)==TECLA_WIRE_V3_ERR_LENGTH);
 
-    init_header(&h,TECLA_WIRE_V3_HEARTBEAT); memset(p,0,86U);p[4]=1U;
-    assert(tecla_wire_v3_encode(&h,p,86U,frame,113U,&frame_len)==TECLA_WIRE_V3_ERR_CAPACITY);
-    assert(tecla_wire_v3_encode(&h,p,86U,frame,sizeof(frame),&frame_len)==TECLA_WIRE_V3_OK);
-    frame[0]=2U; assert(tecla_wire_v3_decode(frame,114U,&view)==TECLA_WIRE_V3_ERR_VERSION);
-    frame[0]=3U; frame[1]=99U; assert(tecla_wire_v3_decode(frame,114U,&view)==TECLA_WIRE_V3_ERR_TYPE);
-    frame[1]=2U; frame[2]=113U; assert(tecla_wire_v3_decode(frame,114U,&view)==TECLA_WIRE_V3_ERR_LENGTH);
-    frame[2]=114U; frame[4]=0U;frame[5]=0U;frame[6]=0U;frame[7]=0U;
-    assert(tecla_wire_v3_decode(frame,114U,&view)==TECLA_WIRE_V3_ERR_FIELD);
+    init_header(&h,TECLA_WIRE_V3_HEARTBEAT); memset(p,0,89U);p[4]=1U;
+    put_u16(p+86U,UINT16_MAX);p[88]=UINT8_MAX;
+    assert(tecla_wire_v3_encode(&h,p,89U,frame,116U,&frame_len)==TECLA_WIRE_V3_ERR_CAPACITY);
+    assert(tecla_wire_v3_encode(&h,p,89U,frame,sizeof(frame),&frame_len)==TECLA_WIRE_V3_OK);
+    frame[0]=2U; assert(tecla_wire_v3_decode(frame,117U,&view)==TECLA_WIRE_V3_ERR_VERSION);
+    frame[0]=3U; frame[1]=99U; assert(tecla_wire_v3_decode(frame,117U,&view)==TECLA_WIRE_V3_ERR_TYPE);
+    frame[1]=2U; frame[2]=116U; assert(tecla_wire_v3_decode(frame,117U,&view)==TECLA_WIRE_V3_ERR_LENGTH);
+    frame[2]=117U; frame[4]=0U;frame[5]=0U;frame[6]=0U;frame[7]=0U;
+    assert(tecla_wire_v3_decode(frame,117U,&view)==TECLA_WIRE_V3_ERR_FIELD);
     assert(tecla_wire_v3_decode(frame,251U,&view)==TECLA_WIRE_V3_ERR_LENGTH);
 
     init_header(&h,TECLA_WIRE_V3_TELEMETRY); memset(p,0,90U);
@@ -135,9 +169,10 @@ int main(void)
     p[18]=1U;p[6]=1U;p[7]=0U;
     assert(tecla_wire_v3_encode(&h,p,90U,frame,sizeof(frame),&frame_len)==TECLA_WIRE_V3_ERR_FIELD);
 
-    init_header(&h,TECLA_WIRE_V3_HEARTBEAT);memset(p,0,86U);p[4]=1U;
+    init_header(&h,TECLA_WIRE_V3_HEARTBEAT);memset(p,0,89U);p[4]=1U;
+    put_u16(p+86U,UINT16_MAX);p[88]=UINT8_MAX;
     h.seq=UINT32_MAX;
-    assert(tecla_wire_v3_encode(&h,p,86U,frame,sizeof(frame),&frame_len)==TECLA_WIRE_V3_ERR_FIELD);
+    assert(tecla_wire_v3_encode(&h,p,89U,frame,sizeof(frame),&frame_len)==TECLA_WIRE_V3_ERR_FIELD);
     h.seq=1U;
     char hash_hex[64]; char hash_encoded[65]; uint8_t hash_raw[32];
     for(size_t i=0U;i<sizeof(hash_hex);++i)hash_hex[i]=(i%2U==0U)?'a':'f';
@@ -160,10 +195,77 @@ int main(void)
     assert(decoded.capabilities.slot_count == 1U &&
            decoded.capabilities.slots[0].measurement_codes[1] == 2U);
 
+    memset(&typed, 0, sizeof(typed));
+    init_header(&h, TECLA_WIRE_V3_CAPABILITIES);
+    typed.capabilities.slot_count = 1U;
+    typed.capabilities.slots[0].slot_code = 0x10U;
+    typed.capabilities.slots[0].measurement_count = 1U;
+    typed.capabilities.slots[0].measurement_codes[0] =
+        TECLA_WIRE_V3_MEASUREMENT_DIAGNOSTIC_MILLIVOLTS;
+    assert(typed_roundtrip(&h, &typed, &decoded) == 32U);
+    assert(decoded.capabilities.slots[0].slot_code == 0x10U &&
+           decoded.capabilities.slots[0].measurement_codes[0] == 8U);
+
+    typed.capabilities.slots[0].slot_code = TECLA_WIRE_V3_SLOT_DHT22_1;
+    uint8_t invalid_diagnostic_frame[TECLA_WIRE_V3_MAX_FRAME_SIZE];
+    size_t invalid_diagnostic_len = 0U;
+    assert(tecla_wire_v3_encode_typed(&h, &typed, invalid_diagnostic_frame,
+        sizeof(invalid_diagnostic_frame), &invalid_diagnostic_len) ==
+        TECLA_WIRE_V3_ERR_FIELD);
+
     memset(&typed, 0, sizeof(typed)); init_header(&h, TECLA_WIRE_V3_HEARTBEAT);
     typed.heartbeat.effective_mode = 1U;
-    assert(typed_roundtrip(&h, &typed, &decoded) == 114U);
+    typed.heartbeat.battery_millivolts = UINT16_MAX;
+    typed.heartbeat.battery_percent = UINT8_MAX;
+    assert(typed_roundtrip(&h, &typed, &decoded) == 117U);
     assert(decoded.heartbeat.effective_mode == 1U && !decoded.heartbeat.last_command_present);
+    assert(decoded.heartbeat.battery_millivolts == UINT16_MAX &&
+           decoded.heartbeat.battery_percent == UINT8_MAX);
+
+    typed.heartbeat.battery_millivolts = 3200U;
+    typed.heartbeat.battery_percent = 61U;
+    uint8_t battery_heartbeat[TECLA_WIRE_V3_MAX_FRAME_SIZE];
+    size_t battery_heartbeat_len = 0U;
+    assert(tecla_wire_v3_encode_typed(&h, &typed, battery_heartbeat,
+        sizeof(battery_heartbeat), &battery_heartbeat_len) == TECLA_WIRE_V3_OK);
+    assert(battery_heartbeat_len == 117U &&
+           battery_heartbeat[TECLA_WIRE_V3_HEADER_SIZE + 86U] == 0x80U &&
+           battery_heartbeat[TECLA_WIRE_V3_HEADER_SIZE + 87U] == 0x0cU &&
+           battery_heartbeat[TECLA_WIRE_V3_HEADER_SIZE + 88U] == 61U);
+    assert(tecla_wire_v3_decode_typed(battery_heartbeat, battery_heartbeat_len,
+        &h, &decoded) == TECLA_WIRE_V3_OK);
+    assert(decoded.heartbeat.battery_millivolts == 3200U &&
+           decoded.heartbeat.battery_percent == 61U);
+    typed.heartbeat.battery_millivolts = 0U;
+    typed.heartbeat.battery_percent = UINT8_MAX;
+    assert(tecla_wire_v3_encode_typed(&h, &typed, battery_heartbeat,
+        sizeof(battery_heartbeat), &battery_heartbeat_len) == TECLA_WIRE_V3_OK);
+    assert(tecla_wire_v3_decode_typed(battery_heartbeat, battery_heartbeat_len,
+        &h, &decoded) == TECLA_WIRE_V3_OK);
+    assert(decoded.heartbeat.battery_millivolts == 0U &&
+           decoded.heartbeat.battery_percent == UINT8_MAX);
+    typed.heartbeat.battery_millivolts = UINT16_MAX;
+    typed.heartbeat.battery_percent = 61U;
+    assert(tecla_wire_v3_encode_typed(&h, &typed, battery_heartbeat,
+        sizeof(battery_heartbeat), &battery_heartbeat_len) == TECLA_WIRE_V3_ERR_FIELD);
+
+    uint8_t legacy_heartbeat_payload[86] = {0};
+    legacy_heartbeat_payload[4] = 1U;
+    uint8_t legacy_heartbeat_frame[TECLA_WIRE_V3_MAX_FRAME_SIZE];
+    size_t legacy_heartbeat_frame_len = 0U;
+    assert(tecla_wire_v3_encode(&h, legacy_heartbeat_payload,
+        sizeof(legacy_heartbeat_payload), legacy_heartbeat_frame,
+        sizeof(legacy_heartbeat_frame), &legacy_heartbeat_frame_len) == TECLA_WIRE_V3_OK);
+    assert(tecla_wire_v3_decode_typed(legacy_heartbeat_frame,
+        legacy_heartbeat_frame_len, &h, &decoded) == TECLA_WIRE_V3_OK);
+    assert(decoded.heartbeat.battery_millivolts == UINT16_MAX &&
+           decoded.heartbeat.battery_percent == UINT8_MAX);
+    assert(tecla_wire_v3_encode(&h, legacy_heartbeat_payload, 87U,
+        legacy_heartbeat_frame, sizeof(legacy_heartbeat_frame),
+        &legacy_heartbeat_frame_len) == TECLA_WIRE_V3_ERR_FIELD);
+    assert(tecla_wire_v3_encode(&h, legacy_heartbeat_payload, 88U,
+        legacy_heartbeat_frame, sizeof(legacy_heartbeat_frame),
+        &legacy_heartbeat_frame_len) == TECLA_WIRE_V3_ERR_FIELD);
 
     memset(&typed, 0, sizeof(typed)); init_header(&h, TECLA_WIRE_V3_TELEMETRY);
     typed.telemetry.effective_mode = 1U; typed.telemetry.sample_interval_s = 600U;
@@ -172,6 +274,34 @@ int main(void)
     assert(typed_roundtrip(&h, &typed, &decoded) == 118U);
     assert(decoded.telemetry.reading_count == 1U &&
            decoded.telemetry.readings[0].value == 23.5f);
+
+    typed.telemetry.reading_count = 0U;
+    assert(typed_roundtrip(&h, &typed, &decoded) == 111U);
+    assert(decoded.telemetry.reading_count == 0U);
+
+    typed.telemetry.reading_count = 3U;
+    typed.telemetry.readings[0] = (tecla_wire_v3_reading_t){1U, 1U, 1U, 23.5f};
+    typed.telemetry.readings[1] = (tecla_wire_v3_reading_t){1U, 2U, 1U, 58.0f};
+    typed.telemetry.readings[2] = (tecla_wire_v3_reading_t){2U, 7U, 1U, 123.0f};
+    assert(typed_roundtrip(&h, &typed, &decoded) == 132U);
+    assert(decoded.telemetry.reading_count == 3U &&
+           decoded.telemetry.readings[2].measurement_code == 7U);
+    typed.telemetry.reading_count = 1U;
+
+    typed.telemetry.readings[0] = (tecla_wire_v3_reading_t){
+        TECLA_WIRE_V3_SLOT_DHT22_1,
+        TECLA_WIRE_V3_MEASUREMENT_DIAGNOSTIC_MILLIVOLTS, 1U, 2300.0f};
+    uint8_t invalid_diagnostic_telemetry[TECLA_WIRE_V3_MAX_FRAME_SIZE];
+    size_t invalid_diagnostic_telemetry_len = 0U;
+    assert(tecla_wire_v3_encode_typed(&h, &typed, invalid_diagnostic_telemetry,
+        sizeof(invalid_diagnostic_telemetry), &invalid_diagnostic_telemetry_len) ==
+        TECLA_WIRE_V3_ERR_FIELD);
+    typed.telemetry.readings[0] = (tecla_wire_v3_reading_t){
+        TECLA_WIRE_V3_SLOT_SEN0193_A0,
+        TECLA_WIRE_V3_MEASUREMENT_DIAGNOSTIC_MILLIVOLTS, 1U, 4096.0f};
+    assert(tecla_wire_v3_encode_typed(&h, &typed, invalid_diagnostic_telemetry,
+        sizeof(invalid_diagnostic_telemetry), &invalid_diagnostic_telemetry_len) ==
+        TECLA_WIRE_V3_ERR_FIELD);
 
     memset(&typed, 0, sizeof(typed)); init_header(&h, TECLA_WIRE_V3_TELEMETRY_ACK);
     typed.telemetry_ack.scope = 1U;
@@ -217,19 +347,22 @@ int main(void)
 
     memset(&typed, 0, sizeof(typed)); init_header(&h, TECLA_WIRE_V3_MANAGEMENT_RESPONSE);
     typed.management_response.action = TECLA_WIRE_V3_SAMPLE_REQUEST;
-    assert(typed_roundtrip(&h, &typed, &decoded) == 30U);
+    typed.management_response.next_wake_interval_s = 600U;
+    assert(typed_roundtrip(&h, &typed, &decoded) == 34U);
     assert(decoded.management_response.action == TECLA_WIRE_V3_SAMPLE_REQUEST &&
-           decoded.management_response.reason == TECLA_WIRE_V3_REASON_NONE);
+           decoded.management_response.reason == TECLA_WIRE_V3_REASON_NONE &&
+           decoded.management_response.next_wake_interval_s == 600U);
 
     memset(&typed, 0, sizeof(typed)); init_header(&h, TECLA_WIRE_V3_MANAGEMENT_RESPONSE);
     typed.management_response.action = TECLA_WIRE_V3_SAMPLE_SKIP;
     typed.management_response.reason = TECLA_WIRE_V3_REASON_NO_ENABLED_SENSORS;
-    assert(typed_roundtrip(&h, &typed, &decoded) == 30U);
+    typed.management_response.next_wake_interval_s = 600U;
+    assert(typed_roundtrip(&h, &typed, &decoded) == 34U);
     assert(decoded.management_response.action == TECLA_WIRE_V3_SAMPLE_SKIP &&
            decoded.management_response.reason == TECLA_WIRE_V3_REASON_NO_ENABLED_SENSORS);
 
     typed.management_response.reason = TECLA_WIRE_V3_REASON_COMMAND_PENDING;
-    assert(typed_roundtrip(&h, &typed, &decoded) == 30U);
+    assert(typed_roundtrip(&h, &typed, &decoded) == 34U);
     assert(decoded.management_response.action == TECLA_WIRE_V3_SAMPLE_SKIP &&
            decoded.management_response.reason == TECLA_WIRE_V3_REASON_COMMAND_PENDING);
 

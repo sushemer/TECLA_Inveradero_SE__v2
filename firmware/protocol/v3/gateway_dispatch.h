@@ -11,7 +11,8 @@
 #define TECLA_WIRE_V3_MAX_BINDINGS 10U
 /* 64 complete frames leave headroom for the first five readings from ten
  * nodes while central ingestion is absent. This remains bounded, volatile
- * RAM and is not a durable/offline delivery queue. */
+ * RAM and is not a durable/offline delivery queue. When full, the oldest
+ * telemetry is evicted and overflow_count records the loss. */
 #define TECLA_WIRE_V3_VOLATILE_QUEUE_CAPACITY 64U
 
 typedef struct {
@@ -69,6 +70,9 @@ typedef struct {
     uint8_t binding_count;
     tecla_wire_v3_buffered_telemetry_t queue[TECLA_WIRE_V3_VOLATILE_QUEUE_CAPACITY];
     uint8_t queue_count;
+    /* Protects the head while the gateway waits for the central API. If the
+     * queue fills during that request, evict the oldest non-in-flight frame. */
+    bool queue_head_in_flight;
     tecla_wire_v3_management_session_t management[TECLA_WIRE_V3_MAX_BINDINGS];
     uint32_t dropped_untrusted;
     uint32_t malformed_count;
@@ -98,10 +102,11 @@ bool tecla_wire_v3_gateway_is_bound(
     uint32_t firmware_node_id,
     const uint8_t source_mac[TECLA_WIRE_V3_MAC_BYTES]);
 
-/* Buffers complete frames in RAM before sending LOCAL_VOLATILE_BUFFERED.
- * NACK/CACHE_FULL is sent when the RAM queue is full. ACK callback only reports
- * that the radio adapter accepted the send request; the node still must receive
- * and validate the application ACK. No HTTP/central commit is implied. */
+/* Buffers complete frames in bounded volatile RAM before sending
+ * LOCAL_VOLATILE_BUFFERED. When full, the oldest pending frame is evicted and
+ * overflow_count increases so the newest frame can be retained. ACK callback
+ * only reports that the radio adapter accepted the send request; the node still
+ * must receive and validate the application ACK. No central commit is implied. */
 tecla_wire_v3_dispatch_status_t tecla_wire_v3_gateway_dispatch_frame(
     tecla_wire_v3_gateway_dispatch_t *gateway,
     const uint8_t source_mac[TECLA_WIRE_V3_MAC_BYTES],
@@ -130,6 +135,7 @@ tecla_wire_v3_dispatch_status_t tecla_wire_v3_gateway_dispatch_management(
     const uint8_t source_mac[TECLA_WIRE_V3_MAC_BYTES],
     const uint8_t *heartbeat_frame, size_t heartbeat_len,
     uint8_t decision_reason,
+    uint32_t next_wake_interval_seconds,
     uint8_t *response_action_out,
     uint8_t *response_reason_out,
     tecla_wire_v3_ack_send_fn send_response,
@@ -162,5 +168,14 @@ tecla_wire_v3_dispatch_status_t tecla_wire_v3_gateway_queue_ack_head(
     uint32_t firmware_node_id,
     const uint8_t boot_id[16],
     uint32_t seq);
+
+/* Mark the exact queue head as being posted to the central API, or release
+ * that protection after a failed request. Both calls validate the head key. */
+tecla_wire_v3_dispatch_status_t tecla_wire_v3_gateway_queue_set_head_in_flight(
+    tecla_wire_v3_gateway_dispatch_t *gateway,
+    uint32_t firmware_node_id,
+    const uint8_t boot_id[16],
+    uint32_t seq,
+    bool in_flight);
 
 #endif

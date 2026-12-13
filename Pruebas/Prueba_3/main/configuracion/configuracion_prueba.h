@@ -48,6 +48,11 @@ typedef struct {
     bool veml7700;
     bool ads1115;
     bool sen0193[4];
+    bool divisor_bateria;
+    int gpio_adc_bateria;
+    uint32_t divisor_r1_ohm;
+    uint32_t divisor_r2_ohm;
+    uint32_t divisor_bateria_vmax_mv;
 } prueba_cargas_config_t;
 
 typedef struct {

@@ -1,7 +1,9 @@
-# Contrato de radio v2
+# Contrato de radio heredado
 
-Este directorio contiene el contrato compartido por el nodo y el gateway para
-las tramas binarias de la versión 2. La definición está en
+> **Estado:** este directorio documenta el formato anterior de radio y se conserva para compatibilidad. No lo uses para nuevas compilaciones. Los nodos y gateway nuevos usan el formato de radio vigente descrito en [firmware/protocol/v3](../../protocol/v3/) y en la [especificación del sistema](../../../docs/protocolo/03-protocolo-espnow.md). `v3` es el identificador interno de ese formato, no la versión del firmware.
+
+Este directorio conserva el contrato compartido por el nodo y el gateway para
+las tramas binarias del formato heredado (identificador interno v2). La definición está en
 [`tecla_protocol.h`](tecla_protocol.h). Es el único archivo de contrato en
 este directorio.
 

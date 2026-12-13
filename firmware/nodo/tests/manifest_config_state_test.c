@@ -15,6 +15,13 @@ static tecla_wire_v3_capabilities_t capabilities(void)
     out.slots[1].slot_code = 2U;
     out.slots[1].measurement_count = 1U;
     out.slots[1].measurement_codes[0] = 7U;
+    out.slot_count = 6U;
+    for (uint8_t i = 0U; i < 4U; ++i) {
+        out.slots[2U + i].slot_code = (uint8_t)(0x10U + i);
+        out.slots[2U + i].measurement_count = 1U;
+        out.slots[2U + i].measurement_codes[0] =
+            TECLA_WIRE_V3_MEASUREMENT_DIAGNOSTIC_MILLIVOLTS;
+    }
     return out;
 }
 
@@ -35,6 +42,20 @@ static tecla_wire_v3_manifest_config_t configuration(void)
 }
 
 static const uint32_t TEST_FIRMWARE_NODE_ID = 70001U;
+
+static void test_sample_interval_range(void)
+{
+    const tecla_wire_v3_capabilities_t caps = capabilities();
+    tecla_wire_v3_manifest_config_t config = configuration();
+    config.sample_interval_s = 30U;
+    assert(tecla_node_manifest_validate(&config, &caps) == TECLA_NODE_MANIFEST_OK);
+    config.sample_interval_s = 31U;
+    assert(tecla_node_manifest_validate(&config, &caps) == TECLA_NODE_MANIFEST_OK);
+    config.sample_interval_s = UINT16_MAX;
+    assert(tecla_node_manifest_validate(&config, &caps) == TECLA_NODE_MANIFEST_OK);
+    config.sample_interval_s = 29U;
+    assert(tecla_node_manifest_validate(&config, &caps) == TECLA_NODE_MANIFEST_INVALID_CONFIG);
+}
 
 static void test_record_round_trip_and_runtime_apply(void)
 {
@@ -97,7 +118,7 @@ static void test_corruption_version_and_capability_rejection(void)
            TECLA_NODE_MANIFEST_INVALID_CONFIG);
 }
 
-static void test_inactive_and_maintenance_never_enable_samples(void)
+static void test_inactive_skips_but_maintenance_enables_diagnostics(void)
 {
     const tecla_wire_v3_capabilities_t caps = capabilities();
     tecla_wire_v3_manifest_config_t config = configuration();
@@ -124,17 +145,52 @@ static void test_inactive_and_maintenance_never_enable_samples(void)
     assert((runtime.mascara_sensores_habilitados & TECLA_MASCARA_SENSOR(6U)) != 0U);
 
     config.effective_mode = 3U;
-    config.slots[0].enabled = 0U;
-    config.slots[1].enabled = 0U;
-    config.slots[0].estado_administrativo = 3U;
+    config.slots[0].enabled = 1U;
+    config.slots[0].estado_administrativo = 1U;
+    config.slots[1].enabled = 1U;
+    config.slots[1].estado_administrativo = 3U;
     assert(tecla_node_manifest_validate(&config, &caps) == TECLA_NODE_MANIFEST_OK);
+    assert(tecla_node_manifest_apply_runtime(&config, &caps, &runtime) == TECLA_NODE_MANIFEST_OK);
+    assert(runtime.estado_operativo == TECLA_NODO_EN_MANTENIMIENTO &&
+           (runtime.mascara_sensores_habilitados & TECLA_MASCARA_SENSOR(1U)) != 0U &&
+           (runtime.mascara_sensores_habilitados & TECLA_MASCARA_SENSOR(6U)) != 0U);
+    config.slots[0].estado_administrativo = 2U;
+    assert(tecla_node_manifest_validate(&config, &caps) == TECLA_NODE_MANIFEST_INVALID_CONFIG);
+}
+
+static void test_sen0193_slots_map_to_distinct_sensor_bits(void)
+{
+    tecla_wire_v3_capabilities_t caps = capabilities();
+    tecla_wire_v3_manifest_config_t config = configuration();
+    config.effective_mode = 3U;
+    config.slot_count = 4U;
+    for (uint8_t i = 0U; i < 4U; ++i) {
+        config.slots[i] = (tecla_wire_v3_slot_t){
+            .slot_code = (uint8_t)(0x10U + i),
+            .estado_administrativo = 3U,
+            .enabled = 1U,
+        };
+        caps.slots[2U + i] = (tecla_wire_v3_capability_t){
+            .slot_code = (uint8_t)(0x10U + i),
+            .measurement_count = 1U,
+            .measurement_codes = {TECLA_WIRE_V3_MEASUREMENT_DIAGNOSTIC_MILLIVOLTS},
+        };
+    }
+    tecla_configuracion_nodo_t runtime = {0};
+    assert(tecla_node_manifest_apply_runtime(&config, &caps, &runtime) ==
+           TECLA_NODE_MANIFEST_OK);
+    assert(runtime.estado_operativo == TECLA_NODO_EN_MANTENIMIENTO);
+    assert(runtime.mascara_sensores_habilitados ==
+           ((1U << 1U) | (1U << 2U) | (1U << 3U) | (1U << 4U)));
 }
 
 int main(void)
 {
+    test_sample_interval_range();
     test_record_round_trip_and_runtime_apply();
     test_corruption_version_and_capability_rejection();
-    test_inactive_and_maintenance_never_enable_samples();
+    test_inactive_skips_but_maintenance_enables_diagnostics();
+    test_sen0193_slots_map_to_distinct_sensor_bits();
     puts("PASS node_manifest_config_record_validate_apply");
     return 0;
 }

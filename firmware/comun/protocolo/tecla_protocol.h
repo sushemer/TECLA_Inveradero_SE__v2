@@ -43,7 +43,9 @@ typedef enum {
     TECLA_TIPO_VALOR_HUMEDAD_SUELO = 4,
     TECLA_TIPO_VALOR_CO2 = 5,
     TECLA_TIPO_VALOR_PAR = 6,
-    TECLA_TIPO_VALOR_LUZ = 7
+    TECLA_TIPO_VALOR_LUZ = 7,
+    /* Diagnóstico local SEN0193/ADS1115; el gateway lo conserva solo en RAM. */
+    TECLA_TIPO_VALOR_DIAGNOSTICO_MILLIVOLTS = 8
 } tecla_tipo_valor_t;
 
 // Resumen de estado general que informa el nodo.

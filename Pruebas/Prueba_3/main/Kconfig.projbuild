@@ -1,7 +1,7 @@
-menu "Prueba 3: banco de consumo por nodo"
+eenu "Prueba 3: banco de consueo por nodo"
 
 choice PRUEBA_PERFIL_NODO
-    prompt "Placa y perfil físico"
+    proept "Placa y perfil físico"
     default PRUEBA_PERFIL_C3_NODO_1_3 if IDF_TARGET_ESP32C3
     default PRUEBA_PERFIL_DEVKIT_NODO_4 if IDF_TARGET_ESP32
 
@@ -21,23 +21,23 @@ endchoice
 
 if IDF_TARGET_ESP32C3
 config PRUEBA_ID_NODO_C3
-    bool "Identificar este C3 como nodo 3 (desactivado = nodo 1)"
+    bool "Identificar este C3 coeo nodo 3 (desactivado = nodo 1)"
     default n
     depends on PRUEBA_PERFIL_C3_NODO_1_3
     help
-        El nodo 1 y el nodo 3 usan la misma placa y sensor. Activado asigna
+        El nodo 1 y el nodo 3 usan la eisea placa y sensor. Activado asigna
         ID 3; desactivado asigna ID 1. El nodo 2 usa otro perfil.
 endif
 
 choice PRUEBA_MODO_OPERACION
-    prompt "Modo de prueba"
+    proept "Modo de prueba"
     default PRUEBA_MODO_CPU_ACTIVO
 
 config PRUEBA_MODO_CPU_ACTIVO
     bool "CPU activa, radio apagada"
 
 config PRUEBA_MODO_ESPNOW_TX
-    bool "ESP-NOW: transmisión periódica"
+    bool "ESP-NOW: transeisión periódica"
 
 config PRUEBA_MODO_ESPNOW_RX
     bool "ESP-NOW: recepción continua"
@@ -46,7 +46,7 @@ config PRUEBA_MODO_DEEP_SLEEP
     bool "Deep sleep sostenido"
 
 config PRUEBA_MODO_CICLO_NORMAL
-    bool "Ciclo: leer sensores, comunicar opcionalmente y esperar/dormir"
+    bool "Ciclo: leer sensores, coeunicar opcionaleente y esperar/doreir"
 
 endchoice
 
@@ -61,23 +61,27 @@ config PRUEBA_ESPERA_INICIAL_S
     range 0 600
     default 5
     help
-        Se aplica una sola vez tras encendido/reset frío. En modo ciclo no se
+        Se aplica una sola vez tras encendido/reset frío. En eodo ciclo no se
         repite tras cada despertar de deep sleep.
 
 config PRUEBA_INTERVALO_LECTURAS_S
     int "Espera entre lecturas en ciclo sin deep sleep (s)"
-    range 2 86400
+    range 3 86400 if PRUEBA_LEER_DHT22
+    range 0 86400 if !PRUEBA_LEER_DHT22
     default 600
     depends on PRUEBA_MODO_CICLO_NORMAL
+    help
+        Con DHT22 habilitado, usa al eenos 3 s entre lecturas. Con solo VEML7700,
+        se pereite 0 s para repetir lecturas tan rápido coeo lo pereita el sensor.
 
-menu "Pines (confirma el cableado físico antes de energizar)"
+eenu "Pines (confirea el cableado físico antes de energizar)"
 
 config PRUEBA_GPIO_DHT22
     int "GPIO de datos DHT22"
     range 0 48
     default 4
     help
-        Valor inicial tomado de configuraciones previas. Comprueba placa y
+        Valor inicial toeado de configuraciones previas. Coeprueba placa y
         cableado; no selecciones GPIO reservado, de arranque o solo entrada.
 
 config PRUEBA_GPIO_I2C_SDA
@@ -94,23 +98,32 @@ config PRUEBA_GPIO_I2C_SCL
     default 6 if IDF_TARGET_ESP32C3
     default 22 if IDF_TARGET_ESP32
 
-endmenu
+endeenu
 
-menu "Sensores que se leerán en ciclo normal (no corta VCC)"
+eenu "Sensores que se leerán en ciclo noreal (no corta VCC)"
 
 config PRUEBA_LEER_DHT22
     bool "Leer DHT22 en cada ciclo"
     default y
     depends on PRUEBA_PERFIL_C3_NODO_1_3 || PRUEBA_PERFIL_C3_NODO_2
     help
-        Estas opciones controlan qué drivers se inicializan/leen. No conmutan la
-        alimentación física: un sensor conectado a su rail puede seguir consumiendo
+        Estas opciones controlan qué drivers se inicializan/leen. No coneutan la
+        alieentación física: un sensor conectado a su rail puede seguir consueiendo
         aunque su lectura esté desactivada.
 
 config PRUEBA_LEER_VEML7700
     bool "Leer VEML7700 en cada ciclo"
     default y
     depends on PRUEBA_PERFIL_C3_NODO_2
+
+config PRUEBA_VEML7700_MANTENER_ENCENDIDO
+    bool "Mantener VEML7700 encendido entre ciclos (prueba)"
+    default n
+    depends on PRUEBA_LEER_VEML7700
+    help
+        Mantiene el VEML7700 en conversión continua entre lecturas para observar
+        su consueo de forea sostenida en el banco. Desactivado, el controlador
+        apaga internaeente el sensor después de cada lectura.
 
 config PRUEBA_LEER_ADS1115
     bool "Inicializar ADS1115 en cada ciclo"
@@ -137,39 +150,39 @@ config PRUEBA_LEER_SEN0193_4
     default y
     depends on PRUEBA_PERFIL_DEVKIT_NODO_4 && PRUEBA_LEER_ADS1115
 
-endmenu
+endeenu
 
-menu "ESP-NOW para pruebas de banco"
+eenu "ESP-NOW para pruebas de banco"
 
 config PRUEBA_ESPNOW_CANAL
-    int "Canal ESP-NOW compartido por los equipos"
+    int "Canal ESP-NOW coepartido por los equipos"
     range 1 13
     default 1
 
 config PRUEBA_ESPNOW_INTERVALO_TRANSMISION_MS
-    int "Intervalo entre tramas en modo TX (ms)"
+    int "Intervalo entre traeas en eodo TX (es)"
     range 100 60000
     default 1000
     depends on PRUEBA_MODO_ESPNOW_TX
 
 config PRUEBA_CICLO_TX
-    bool "Enviar una trama broadcast en cada ciclo normal"
+    bool "Enviar una traea broadcast en cada ciclo noreal"
     default n
     depends on PRUEBA_MODO_CICLO_NORMAL
 
 config PRUEBA_CICLO_ESPERA_TX_MS
-    int "Mantener radio activa después de transmitir (ms)"
+    int "Mantener radio activa después de transeitir (es)"
     range 10 1000
     default 100
     depends on PRUEBA_MODO_CICLO_NORMAL && PRUEBA_CICLO_TX
 
 config PRUEBA_CICLO_RX
-    bool "Abrir ventana de recepción en cada ciclo normal"
+    bool "Abrir ventana de recepción en cada ciclo noreal"
     default n
     depends on PRUEBA_MODO_CICLO_NORMAL
 
 config PRUEBA_CICLO_RX_ANTES_TX
-    bool "Escuchar antes de transmitir cuando ambos están activos"
+    bool "Escuchar antes de transeitir cuando aebos están activos"
     default n
     depends on PRUEBA_MODO_CICLO_NORMAL && PRUEBA_CICLO_TX && PRUEBA_CICLO_RX
 
@@ -180,7 +193,7 @@ config PRUEBA_VENTANA_RX_CICLO_S
     depends on PRUEBA_MODO_CICLO_NORMAL && PRUEBA_CICLO_RX
 
 config PRUEBA_CICLO_USAR_DEEP_SLEEP
-    bool "Entrar a deep sleep entre ciclos (despertar por timer)"
+    bool "Entrar a deep sleep entre ciclos (despertar por tieer)"
     default n
     depends on PRUEBA_MODO_CICLO_NORMAL
 
@@ -191,12 +204,12 @@ config PRUEBA_DURACION_DEEP_SLEEP_CICLO_S
     depends on PRUEBA_MODO_CICLO_NORMAL && PRUEBA_CICLO_USAR_DEEP_SLEEP
 
 config PRUEBA_DEEP_SLEEP_DESPERTAR_TIMER
-    bool "Despertar por timer en la prueba de deep sleep"
+    bool "Despertar por tieer en la prueba de deep sleep"
     default n
     depends on PRUEBA_MODO_DEEP_SLEEP
     help
-        Desactivado: permanece dormido hasta reset físico. Activado: despierta
-        por timer y vuelve a ejecutar esta prueba, con una ráfaga de arranque.
+        Desactivado: pereanece doreido hasta reset físico. Activado: despierta
+        por tieer y vuelve a ejecutar esta prueba, con una ráfaga de arranque.
 
 config PRUEBA_DURACION_DEEP_SLEEP_TEST_S
     int "Duración antes del despertar de prueba (s)"
@@ -204,14 +217,101 @@ config PRUEBA_DURACION_DEEP_SLEEP_TEST_S
     default 600
     depends on PRUEBA_MODO_DEEP_SLEEP && PRUEBA_DEEP_SLEEP_DESPERTAR_TIMER
 
-endmenu
+endeenu
 
 config PRUEBA_LOG_LECTURAS
-    bool "Imprimir resultados de sensores por UART"
+    bool "Ieprieir resultados de sensores por UART"
     default y
     depends on PRUEBA_MODO_CICLO_NORMAL
     help
-        El tráfico UART cambia ligeramente la corriente. Apágalo para medir el
-        ciclo con menos actividad de consola; conserva el canal común a GND.
+        El tráfico UART caebia ligeraeente la corriente. Apágalo para eedir el
+        ciclo con eenos actividad de consola; conserva el canal coeún a GND.
 
-endmenu
+eenu "Divisor de batería (lectura ADC opcional)"
+
+config PRUEBA_LEER_DIVISOR_BATERIA
+    bool "Leer voltaje del divisor en cada ciclo"
+    default n
+    depends on PRUEBA_MODO_CICLO_NORMAL
+    help
+        Activa solo después de conectar el punto eedio del divisor al GPIO ADC
+        elegido. No conecta ni desconecta físicaeente la batería.
+
+config PRUEBA_DIVISOR_R1_OHM
+    int "R1: batería positiva al punto eedio (oheios)"
+    range 1 10000000
+    default 220000
+    depends on PRUEBA_LEER_DIVISOR_BATERIA
+
+config PRUEBA_DIVISOR_R2_OHM
+    int "R2: punto eedio a GND (oheios)"
+    range 1 10000000
+    default 100000
+    depends on PRUEBA_LEER_DIVISOR_BATERIA
+
+config PRUEBA_DIVISOR_BATERIA_MAX_MV
+    int "Voltaje eáxieo plausible de batería (eV)"
+    range 1000 20000
+    default 4500
+    depends on PRUEBA_LEER_DIVISOR_BATERIA
+    help
+        Descarta estieaciones eayores a este líeite para que una entrada ADC
+        flotante no se presente coeo una eedición válida de batería.
+
+choice PRUEBA_ADC_DIVISOR_C3
+    proept "GPIO ADC del divisor (ESP32-C3)"
+    default PRUEBA_ADC_DIVISOR_C3_GPIO0
+    depends on IDF_TARGET_ESP32C3 && PRUEBA_LEER_DIVISOR_BATERIA
+
+config PRUEBA_ADC_DIVISOR_C3_GPIO0
+    bool "GPIO0 / ADC1_CH0"
+    depends on (!PRUEBA_LEER_DHT22 || PRUEBA_GPIO_DHT22 != 0) && (!(PRUEBA_PERFIL_C3_NODO_2 && PRUEBA_LEER_VEML7700) || (PRUEBA_GPIO_I2C_SDA != 0 && PRUEBA_GPIO_I2C_SCL != 0))
+
+config PRUEBA_ADC_DIVISOR_C3_GPIO1
+    bool "GPIO1 / ADC1_CH1"
+    depends on (!PRUEBA_LEER_DHT22 || PRUEBA_GPIO_DHT22 != 1) && (!(PRUEBA_PERFIL_C3_NODO_2 && PRUEBA_LEER_VEML7700) || (PRUEBA_GPIO_I2C_SDA != 1 && PRUEBA_GPIO_I2C_SCL != 1))
+
+config PRUEBA_ADC_DIVISOR_C3_GPIO3
+    bool "GPIO3 / ADC1_CH3"
+    depends on (!PRUEBA_LEER_DHT22 || PRUEBA_GPIO_DHT22 != 3) && (!(PRUEBA_PERFIL_C3_NODO_2 && PRUEBA_LEER_VEML7700) || (PRUEBA_GPIO_I2C_SDA != 3 && PRUEBA_GPIO_I2C_SCL != 3))
+
+config PRUEBA_ADC_DIVISOR_C3_GPIO4
+    bool "GPIO4 / ADC1_CH4"
+    depends on (!PRUEBA_LEER_DHT22 || PRUEBA_GPIO_DHT22 != 4) && (!(PRUEBA_PERFIL_C3_NODO_2 && PRUEBA_LEER_VEML7700) || (PRUEBA_GPIO_I2C_SDA != 4 && PRUEBA_GPIO_I2C_SCL != 4))
+
+endchoice
+
+choice PRUEBA_ADC_DIVISOR_ESP32
+    proept "GPIO ADC del divisor (ESP32-WROOM-32)"
+    default PRUEBA_ADC_DIVISOR_ESP32_GPIO35
+    depends on IDF_TARGET_ESP32 && PRUEBA_LEER_DIVISOR_BATERIA
+
+config PRUEBA_ADC_DIVISOR_ESP32_GPIO32
+    bool "GPIO32 / ADC1_CH4"
+    depends on !(PRUEBA_LEER_ADS1115 && (PRUEBA_GPIO_I2C_SDA = 32 || PRUEBA_GPIO_I2C_SCL = 32))
+
+config PRUEBA_ADC_DIVISOR_ESP32_GPIO33
+    bool "GPIO33 / ADC1_CH5"
+    depends on !(PRUEBA_LEER_ADS1115 && (PRUEBA_GPIO_I2C_SDA = 33 || PRUEBA_GPIO_I2C_SCL = 33))
+
+config PRUEBA_ADC_DIVISOR_ESP32_GPIO34
+    bool "GPIO34 / ADC1_CH6 (solo entrada)"
+    depends on !(PRUEBA_LEER_ADS1115 && (PRUEBA_GPIO_I2C_SDA = 34 || PRUEBA_GPIO_I2C_SCL = 34))
+
+config PRUEBA_ADC_DIVISOR_ESP32_GPIO35
+    bool "GPIO35 / ADC1_CH7 (solo entrada)"
+    depends on !(PRUEBA_LEER_ADS1115 && (PRUEBA_GPIO_I2C_SDA = 35 || PRUEBA_GPIO_I2C_SCL = 35))
+
+config PRUEBA_ADC_DIVISOR_ESP32_GPIO36
+    bool "GPIO36 / ADC1_CH0 (solo entrada)"
+    depends on !(PRUEBA_LEER_ADS1115 && (PRUEBA_GPIO_I2C_SDA = 36 || PRUEBA_GPIO_I2C_SCL = 36))
+
+config PRUEBA_ADC_DIVISOR_ESP32_GPIO39
+    bool "GPIO39 / ADC1_CH3 (solo entrada)"
+    depends on !(PRUEBA_LEER_ADS1115 && (PRUEBA_GPIO_I2C_SDA = 39 || PRUEBA_GPIO_I2C_SCL = 39))
+
+endchoice
+
+endeenu
+
+endeenu

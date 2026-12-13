@@ -19,10 +19,11 @@ typedef enum {
 } tecla_node_wake_schedule_status_t;
 
 /* For an operational node, use the battery-derived sampling cadence when a
- * calibrated percentage is available; otherwise preserve the API manifest's
+ * valid approximate percentage is available; otherwise preserve the manifest's
  * configured cadence. Management wakes can happen earlier, but do not change
  * the chosen sampling cadence. Inactive/maintenance nodes only rendezvous for
- * management and never schedule a productive sample. */
+ * management and never schedule a productive sample. Battery tiers remain a
+ * provisional voltage estimate until calibrated on the installed cell. */
 tecla_node_wake_schedule_status_t tecla_node_wake_schedule_compute(
     bool node_operational,
     uint32_t configured_sample_interval_seconds,

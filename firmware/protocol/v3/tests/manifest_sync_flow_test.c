@@ -1,6 +1,6 @@
 #include "../tecla_wire_v3.h"
 #include "../gateway_dispatch.h"
-#include "../../../gateway/src/telemetry/manifest_config_builder.h"
+#include "../../../gateway/src/telemetria/constructor_configuracion_manifiesto.h"
 #include "../../../nodo/src/configuracion/manifest_config_state.h"
 
 #include <assert.h>
@@ -52,7 +52,7 @@ int main(void)
 
     tecla_gateway_manifest_node_view_t node = {0};
     node.administrative_state = TECLA_GATEWAY_ADMIN_OPERATIONAL;
-    node.sample_interval_seconds = 600U;
+    node.sample_interval_seconds = 31U;
     node.management_poll_interval_seconds = 600U;
     node.slot_count = 2U;
     node.slots[0] = (tecla_gateway_manifest_slot_view_t){1U,
@@ -62,6 +62,13 @@ int main(void)
     tecla_wire_v3_manifest_config_t expected = {0};
     assert(tecla_gateway_manifest_config_build(&node, manifest_hash,
         assignment_hash, &expected) == TECLA_GATEWAY_MANIFEST_CONFIG_OK);
+    assert(expected.sample_interval_s == 31U);
+    node.sample_interval_seconds = 29U;
+    tecla_wire_v3_manifest_config_t invalid_interval_config = {0};
+    assert(tecla_gateway_manifest_config_build(&node, manifest_hash,
+        assignment_hash, &invalid_interval_config) ==
+        TECLA_GATEWAY_MANIFEST_CONFIG_INVALID_INTERVAL);
+    node.sample_interval_seconds = 31U;
 
     const tecla_wire_v3_binding_t binding = {.firmware_node_id=70001U,
         .mac={0x02U,0x10U,0x20U,0x30U,0x40U,0x50U}};
@@ -85,6 +92,8 @@ int main(void)
     fill_boot_id(header.boot_id);
     tecla_wire_v3_message_t message = {0};
     message.heartbeat.effective_mode = 1U;
+    message.heartbeat.battery_millivolts = UINT16_MAX;
+    message.heartbeat.battery_percent = UINT8_MAX;
     uint8_t frame[TECLA_WIRE_V3_MAX_FRAME_SIZE];
     size_t frame_len = encode(&header, &message, frame);
     tecla_wire_v3_header_t decoded_header;
@@ -115,7 +124,7 @@ int main(void)
     assert(tecla_node_manifest_apply_runtime(&restored, &capabilities,
         &runtime) == TECLA_NODE_MANIFEST_OK);
     assert(runtime.estado_operativo == TECLA_NODO_OPERATIVO &&
-           runtime.intervalo_lectura_s == 600U && runtime.mascara_sensores_habilitados != 0U);
+           runtime.intervalo_lectura_s == 31U && runtime.mascara_sensores_habilitados != 0U);
 
     header.type = TECLA_WIRE_V3_MANIFEST_ACK;
     memset(&message, 0, sizeof(message));
@@ -134,6 +143,8 @@ int main(void)
     header.type = TECLA_WIRE_V3_HEARTBEAT;
     memset(&message, 0, sizeof(message));
     message.heartbeat.effective_mode = 1U;
+    message.heartbeat.battery_millivolts = UINT16_MAX;
+    message.heartbeat.battery_percent = UINT8_MAX;
     memcpy(message.heartbeat.manifest_revision_applied,
         restored.manifest_revision, 32U);
     memcpy(message.heartbeat.assignment_revision_applied,
@@ -150,6 +161,7 @@ int main(void)
     memset(&message, 0, sizeof(message));
     message.management_response.action = TECLA_WIRE_V3_SAMPLE_REQUEST;
     message.management_response.reason = TECLA_WIRE_V3_REASON_NONE;
+    message.management_response.next_wake_interval_s = 600U;
     frame_len = encode(&header, &message, frame);
     assert(tecla_wire_v3_decode_typed(frame, frame_len, &decoded_header,
         &decoded_message) == TECLA_WIRE_V3_OK);
@@ -174,12 +186,14 @@ int main(void)
     header.seq = 10U;
     memset(&message, 0, sizeof(message));
     message.heartbeat.effective_mode = 1U;
+    message.heartbeat.battery_millivolts = UINT16_MAX;
+    message.heartbeat.battery_percent = UINT8_MAX;
     frame_len = encode(&header, &message, frame);
     response_capture_t response_capture = {0};
     uint8_t response_action = 0U;
     uint8_t response_reason = 0U;
     assert(tecla_wire_v3_gateway_dispatch_management(&gateway_dispatch, mac,
-        frame, frame_len, TECLA_WIRE_V3_REASON_NO_ENABLED_SENSORS,
+        frame, frame_len, TECLA_WIRE_V3_REASON_NO_ENABLED_SENSORS, 600U,
         &response_action, &response_reason, capture_response,
         &response_capture) == TECLA_WIRE_V3_DISPATCH_ACCEPTED);
     assert(response_action == TECLA_WIRE_V3_SAMPLE_SKIP &&

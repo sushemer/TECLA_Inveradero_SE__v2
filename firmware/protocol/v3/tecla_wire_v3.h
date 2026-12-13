@@ -9,8 +9,17 @@
 #define TECLA_WIRE_V3_HEADER_SIZE 28U
 #define TECLA_WIRE_V3_MAX_FRAME_SIZE 250U
 #define TECLA_WIRE_V3_MAX_SLOTS 8U
-#define TECLA_WIRE_V3_MAX_MEASUREMENTS 7U
+#define TECLA_WIRE_V3_MAX_MEASUREMENTS 8U
 #define TECLA_WIRE_V3_MAX_READINGS 8U
+
+typedef enum {
+    TECLA_WIRE_V3_SLOT_DHT22_1 = 0x01,
+    TECLA_WIRE_V3_SLOT_VEML7700_1 = 0x02,
+    TECLA_WIRE_V3_SLOT_SEN0193_A0 = 0x10,
+    TECLA_WIRE_V3_SLOT_SEN0193_A1 = 0x11,
+    TECLA_WIRE_V3_SLOT_SEN0193_A2 = 0x12,
+    TECLA_WIRE_V3_SLOT_SEN0193_A3 = 0x13
+} tecla_wire_v3_slot_code_t;
 
 typedef enum {
     TECLA_WIRE_V3_CAPABILITIES = 1,
@@ -34,6 +43,16 @@ typedef enum {
     TECLA_WIRE_V3_MANAGEMENT_ACK_RECEIVED = 1,
     TECLA_WIRE_V3_MANAGEMENT_ACK_REJECTED = 2
 } tecla_wire_v3_management_ack_stage_t;
+
+typedef enum {
+    TECLA_WIRE_V3_MEASUREMENT_TEMPERATURE_C = 1,
+    TECLA_WIRE_V3_MEASUREMENT_RELATIVE_HUMIDITY_PERCENT = 2,
+    TECLA_WIRE_V3_MEASUREMENT_VPD_KPA = 3,
+    TECLA_WIRE_V3_MEASUREMENT_SOIL_MOISTURE_PERCENT = 4,
+    TECLA_WIRE_V3_MEASUREMENT_CO2_PPM = 5,
+    TECLA_WIRE_V3_MEASUREMENT_ILLUMINANCE_LUX = 7,
+    TECLA_WIRE_V3_MEASUREMENT_DIAGNOSTIC_MILLIVOLTS = 8
+} tecla_wire_v3_measurement_code_t;
 
 typedef enum {
     TECLA_WIRE_V3_COMMAND_ACK_RECEIVED_NODE = 1,
@@ -108,6 +127,8 @@ typedef struct {
     uint8_t last_applied_command_id[16];
     uint8_t manifest_revision_applied[32];
     uint8_t assignment_revision_applied[32];
+    uint16_t battery_millivolts; /* Reconstructed battery voltage; UINT16_MAX means no usable ADC sample. */
+    uint8_t battery_percent;     /* UINT8_MAX means unavailable or outside estimate range. */
 } tecla_wire_v3_heartbeat_t;
 
 typedef struct {
@@ -173,6 +194,7 @@ typedef struct {
 typedef struct {
     uint8_t action;
     uint8_t reason;
+    uint32_t next_wake_interval_s;
 } tecla_wire_v3_management_response_t;
 
 /* The node reports that it received/accepted or rejected the instruction.

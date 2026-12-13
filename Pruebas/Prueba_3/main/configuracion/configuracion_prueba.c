@@ -61,6 +61,60 @@ static const char *TAG = "config_prueba";
 #define CARGA_SEN0193_4 false
 #endif
 
+#if defined(CONFIG_PRUEBA_LEER_DIVISOR_BATERIA) && CONFIG_PRUEBA_LEER_DIVISOR_BATERIA
+#define CARGA_DIVISOR_BATERIA true
+#if CONFIG_IDF_TARGET_ESP32C3
+#if defined(CONFIG_PRUEBA_ADC_DIVISOR_C3_GPIO0) && CONFIG_PRUEBA_ADC_DIVISOR_C3_GPIO0
+#define GPIO_ADC_DIVISOR_BATERIA 0
+#elif defined(CONFIG_PRUEBA_ADC_DIVISOR_C3_GPIO1) && CONFIG_PRUEBA_ADC_DIVISOR_C3_GPIO1
+#define GPIO_ADC_DIVISOR_BATERIA 1
+#elif defined(CONFIG_PRUEBA_ADC_DIVISOR_C3_GPIO3) && CONFIG_PRUEBA_ADC_DIVISOR_C3_GPIO3
+#define GPIO_ADC_DIVISOR_BATERIA 3
+#elif defined(CONFIG_PRUEBA_ADC_DIVISOR_C3_GPIO4) && CONFIG_PRUEBA_ADC_DIVISOR_C3_GPIO4
+#define GPIO_ADC_DIVISOR_BATERIA 4
+#else
+#error "Selecciona un GPIO ADC libre para el divisor del ESP32-C3"
+#endif
+#elif CONFIG_IDF_TARGET_ESP32
+#if defined(CONFIG_PRUEBA_ADC_DIVISOR_ESP32_GPIO32) && CONFIG_PRUEBA_ADC_DIVISOR_ESP32_GPIO32
+#define GPIO_ADC_DIVISOR_BATERIA 32
+#elif defined(CONFIG_PRUEBA_ADC_DIVISOR_ESP32_GPIO33) && CONFIG_PRUEBA_ADC_DIVISOR_ESP32_GPIO33
+#define GPIO_ADC_DIVISOR_BATERIA 33
+#elif defined(CONFIG_PRUEBA_ADC_DIVISOR_ESP32_GPIO34) && CONFIG_PRUEBA_ADC_DIVISOR_ESP32_GPIO34
+#define GPIO_ADC_DIVISOR_BATERIA 34
+#elif defined(CONFIG_PRUEBA_ADC_DIVISOR_ESP32_GPIO35) && CONFIG_PRUEBA_ADC_DIVISOR_ESP32_GPIO35
+#define GPIO_ADC_DIVISOR_BATERIA 35
+#elif defined(CONFIG_PRUEBA_ADC_DIVISOR_ESP32_GPIO36) && CONFIG_PRUEBA_ADC_DIVISOR_ESP32_GPIO36
+#define GPIO_ADC_DIVISOR_BATERIA 36
+#elif defined(CONFIG_PRUEBA_ADC_DIVISOR_ESP32_GPIO39) && CONFIG_PRUEBA_ADC_DIVISOR_ESP32_GPIO39
+#define GPIO_ADC_DIVISOR_BATERIA 39
+#else
+#error "Selecciona un GPIO ADC libre para el divisor del ESP32-WROOM-32"
+#endif
+#else
+#error "La lectura del divisor solo está soportada en ESP32 y ESP32-C3"
+#endif
+#else
+#define CARGA_DIVISOR_BATERIA false
+#define GPIO_ADC_DIVISOR_BATERIA (-1)
+#endif
+
+#if defined(CONFIG_PRUEBA_DIVISOR_R1_OHM)
+#define DIVISOR_R1_OHM CONFIG_PRUEBA_DIVISOR_R1_OHM
+#else
+#define DIVISOR_R1_OHM 220000U
+#endif
+#if defined(CONFIG_PRUEBA_DIVISOR_R2_OHM)
+#define DIVISOR_R2_OHM CONFIG_PRUEBA_DIVISOR_R2_OHM
+#else
+#define DIVISOR_R2_OHM 100000U
+#endif
+#if defined(CONFIG_PRUEBA_DIVISOR_BATERIA_MAX_MV)
+#define DIVISOR_BATERIA_MAX_MV CONFIG_PRUEBA_DIVISOR_BATERIA_MAX_MV
+#else
+#define DIVISOR_BATERIA_MAX_MV 4500U
+#endif
+
 #if CONFIG_PRUEBA_MODO_CPU_ACTIVO
 #define MODO_PRUEBA PRUEBA_MODO_CPU
 #elif CONFIG_PRUEBA_MODO_ESPNOW_TX
@@ -172,6 +226,11 @@ static const configuracion_prueba_t s_config = {
             CARGA_SEN0193_1, CARGA_SEN0193_2,
             CARGA_SEN0193_3, CARGA_SEN0193_4,
         },
+        .divisor_bateria = CARGA_DIVISOR_BATERIA,
+        .gpio_adc_bateria = GPIO_ADC_DIVISOR_BATERIA,
+        .divisor_r1_ohm = DIVISOR_R1_OHM,
+        .divisor_r2_ohm = DIVISOR_R2_OHM,
+        .divisor_bateria_vmax_mv = DIVISOR_BATERIA_MAX_MV,
     },
 };
 
@@ -212,9 +271,25 @@ bool configuracion_prueba_validar(const configuracion_prueba_t *config)
         ESP_LOGE(TAG, "Perfil DevKit/WROOM requiere ID de nodo 4");
         return false;
     }
+    if (config->cargas.divisor_bateria) {
+        if (config->cargas.divisor_r1_ohm == 0U || config->cargas.divisor_r2_ohm == 0U) {
+            ESP_LOGE(TAG, "Las resistencias R1 y R2 del divisor deben ser mayores a cero");
+            return false;
+        }
+        if (config->cargas.dht22 && config->cargas.gpio_adc_bateria == CONFIG_PRUEBA_GPIO_DHT22) {
+            ESP_LOGE(TAG, "El GPIO ADC del divisor coincide con el GPIO del DHT22");
+            return false;
+        }
+        if ((config->cargas.veml7700 || config->cargas.ads1115) &&
+            (config->cargas.gpio_adc_bateria == CONFIG_PRUEBA_GPIO_I2C_SDA ||
+             config->cargas.gpio_adc_bateria == CONFIG_PRUEBA_GPIO_I2C_SCL)) {
+            ESP_LOGE(TAG, "El GPIO ADC del divisor coincide con SDA/SCL I2C activos");
+            return false;
+        }
+    }
     if (config->nodo.modo == PRUEBA_MODO_CICLO_NORMAL &&
-        config->nodo.intervalo_lecturas_s == 0U) {
-        ESP_LOGE(TAG, "El ciclo normal requiere intervalo de lectura mayor a cero");
+        config->nodo.intervalo_lecturas_s == 0U && config->cargas.dht22) {
+        ESP_LOGE(TAG, "Con DHT22 habilitado, el intervalo debe ser mayor a cero");
         return false;
     }
     if (config->comunicacion.ciclo_rx && config->nodo.ventana_rx_ciclo_s == 0U) {
@@ -237,9 +312,25 @@ void configuracion_prueba_mostrar(const configuracion_prueba_t *config)
              (unsigned)config->nodo.id_nodo,
              configuracion_prueba_nombre_modo(config->nodo.modo),
              config->nodo.ventana_estado_s);
-    ESP_LOGI(TAG, "GPIO: DHT22=%d, I2C SDA=%d, SCL=%d",
-             CONFIG_PRUEBA_GPIO_DHT22, CONFIG_PRUEBA_GPIO_I2C_SDA,
-             CONFIG_PRUEBA_GPIO_I2C_SCL);
+    if (config->cargas.dht22) {
+        ESP_LOGI(TAG, "GPIO: DHT22=%d, I2C SDA=%d, SCL=%d",
+                 CONFIG_PRUEBA_GPIO_DHT22, CONFIG_PRUEBA_GPIO_I2C_SDA,
+                 CONFIG_PRUEBA_GPIO_I2C_SCL);
+    } else {
+        ESP_LOGI(TAG, "GPIO: DHT22 deshabilitado; I2C SDA=%d, SCL=%d",
+                 CONFIG_PRUEBA_GPIO_I2C_SDA, CONFIG_PRUEBA_GPIO_I2C_SCL);
+    }
+    if (config->cargas.divisor_bateria) {
+        const float relacion = (float)(config->cargas.divisor_r1_ohm + config->cargas.divisor_r2_ohm) /
+                               (float)config->cargas.divisor_r2_ohm;
+        ESP_LOGI(TAG, "Divisor batería ADC: GPIO%d, R1=%" PRIu32 " ohm, R2=%" PRIu32 " ohm, relación=%.3f:1",
+                 config->cargas.gpio_adc_bateria,
+                 config->cargas.divisor_r1_ohm,
+                 config->cargas.divisor_r2_ohm,
+                 relacion);
+    } else {
+        ESP_LOGI(TAG, "Lectura ADC del divisor de batería desactivada");
+    }
     ESP_LOGI(TAG, "Lecturas habilitadas (no conmutan VCC): DHT22=%u VEML7700=%u ADS1115=%u SEN0193=%u%u%u%u",
              (unsigned)config->cargas.dht22, (unsigned)config->cargas.veml7700,
              (unsigned)config->cargas.ads1115,

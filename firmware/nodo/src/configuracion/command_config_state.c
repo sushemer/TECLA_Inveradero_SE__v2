@@ -150,7 +150,6 @@ static bool command_matches_manifest(
 {
     if (command == NULL || manifest == NULL ||
         command->effective_mode != manifest->effective_mode ||
-        command->sample_interval_s != manifest->sample_interval_s ||
         command->management_poll_interval_s != manifest->management_poll_interval_s ||
         command->slot_count != manifest->slot_count ||
         memcmp(command->manifest_revision, manifest->manifest_revision, 32U) != 0 ||
@@ -164,6 +163,25 @@ static bool command_matches_manifest(
             return false;
     }
     return true;
+}
+
+bool tecla_node_command_apply_runtime(
+    const tecla_wire_v3_command_config_t *command,
+    const tecla_wire_v3_manifest_config_t *manifest,
+    const tecla_wire_v3_capabilities_t *compiled_capabilities,
+    tecla_configuracion_nodo_t *runtime_configuration_out)
+{
+    if (command == NULL || manifest == NULL ||
+        compiled_capabilities == NULL || runtime_configuration_out == NULL ||
+        command->sample_interval_s < 30U ||
+        !command_matches_manifest(command, manifest))
+        return false;
+
+    tecla_wire_v3_manifest_config_t candidate = *manifest;
+    candidate.sample_interval_s = command->sample_interval_s;
+    return tecla_node_manifest_apply_runtime(&candidate,
+        compiled_capabilities, runtime_configuration_out) ==
+        TECLA_NODE_MANIFEST_OK;
 }
 
 void tecla_node_command_state_clear(tecla_node_command_state_t *state)

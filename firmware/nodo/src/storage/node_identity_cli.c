@@ -124,8 +124,11 @@ tecla_identity_cli_result_t tecla_identity_cli_execute(
                 : TECLA_IDENTITY_CLI_ID_CONFLICT;
         }
         if (loaded != TECLA_IDENTITY_NOT_PROVISIONED) return map_identity_result(loaded);
-        return map_identity_result(tecla_node_identity_provision_once(
-            store, command.firmware_node_id));
+        const tecla_identity_cli_result_t result = map_identity_result(
+            tecla_node_identity_provision_once(store, command.firmware_node_id));
+        if (result == TECLA_IDENTITY_CLI_OK && firmware_node_id_out != NULL)
+            *firmware_node_id_out = command.firmware_node_id;
+        return result;
     }
     case TECLA_IDENTITY_CLI_COMMAND_REPROVISION: {
         if (command.firmware_node_id == 0U) return TECLA_IDENTITY_CLI_INVALID_ID;

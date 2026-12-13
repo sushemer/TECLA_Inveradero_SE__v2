@@ -39,8 +39,13 @@ int main(void)
            out.accion == TECLA_CICLO_ACCION_OPEN_MANAGEMENT);
     assert(tecla_ciclo_definir_modo(&ctx, TECLA_CICLO_MODO_MANTENIMIENTO));
     out = evento(&ctx, TECLA_CICLO_EVENT_MANAGEMENT_DONE, true, NULL, 0U, 0U, 1U);
-    assert(out.estado == TECLA_CICLO_SLEEP_DECISION &&
-           out.accion == TECLA_CICLO_ACCION_NONE);
+    assert(out.estado == TECLA_CICLO_MEASURE &&
+           out.accion == TECLA_CICLO_ACCION_READ_SENSORS);
+    out = evento(&ctx, TECLA_CICLO_EVENT_SAMPLE_READY, true, boot, 6U, 0U, 1U);
+    assert(out.estado == TECLA_CICLO_WAIT_ACK &&
+           out.accion == TECLA_CICLO_ACCION_SEND_FRAME);
+    out = evento(&ctx, TECLA_CICLO_EVENT_APP_ACK, false, boot, 6U, 0U, 1U);
+    assert(out.estado == TECLA_CICLO_SLEEP_DECISION);
     out = evento(&ctx, TECLA_CICLO_EVENT_SLEEP_DENIED, false, NULL, 0U, 0U, 1U);
     assert(out.estado == TECLA_CICLO_AWAKE_WAIT &&
            out.accion == TECLA_CICLO_ACCION_ARM_BOUNDED_MANAGEMENT_WAIT);
@@ -119,6 +124,13 @@ int main(void)
     (void)evento(&ctx, TECLA_CICLO_EVENT_MANAGEMENT_DONE, true, NULL, 0U, 0U, 1U);
     out = evento(&ctx, TECLA_CICLO_EVENT_SAMPLE_READY, true, boot, UINT32_MAX, 0U, 1U);
     assert(out.evento_ignorado && ctx.estado == TECLA_CICLO_MEASURE);
+
+    assert(tecla_ciclo_iniciar(&ctx, TECLA_CICLO_MODO_INACTIVO));
+    out = evento(&ctx, TECLA_CICLO_EVENT_WAKE, false, NULL, 0U, 0U, 1U);
+    assert(out.estado == TECLA_CICLO_RENDEZVOUS);
+    out = evento(&ctx, TECLA_CICLO_EVENT_MANAGEMENT_DONE, true, NULL, 0U, 0U, 1U);
+    assert(out.estado == TECLA_CICLO_SLEEP_DECISION &&
+           out.accion == TECLA_CICLO_ACCION_NONE);
 
     puts("PASS node_cycle_state_machine_modes_ack_correlation_bounded_retry_sleep_gate");
     return 0;

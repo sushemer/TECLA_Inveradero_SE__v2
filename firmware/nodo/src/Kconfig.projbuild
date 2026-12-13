@@ -1,0 +1,536 @@
+menu "Configuración y comunicación del nodo TECLA"
+
+config TECLA_NODE_IDENTITY_CONSOLE
+	bool "Habilitar consola serie de provisionamiento"
+	depends on ESP_CONSOLE_UART || ESP_CONSOLE_USB_SERIAL_JTAG
+	default n
+	help
+	  Habilita un comando interactivo por UART o USB-JTAG para guardar el
+	  firmware_node_id único en NVS. Actívelo temporalmente al dar de alta el
+	  nodo; el ID no es la MAC, el ID SQL ni el perfil de sensores. Desactívelo
+	  antes de instalar el equipo.
+
+menu "Comunicación con el gateway"
+
+config TECLA_NODE_ESPNOW_ENABLE
+	bool "Conectar este nodo al gateway por ESP-NOW"
+	depends on ESP_WIFI_ENABLED
+	default n
+	help
+	  Activa el intercambio de configuración, lecturas y confirmaciones con el
+	  gateway. Requiere que la identidad del nodo esté provisionada y que se haya
+	  configurado la MAC del gateway. Debe activarse también en el gateway. El
+	  perfil de sensores se elige por separado abajo; esta opción no activa cifrado.
+
+config TECLA_NODE_GATEWAY_STA_MAC
+	string "MAC Wi-Fi STA del gateway"
+	depends on TECLA_NODE_ESPNOW_ENABLE
+	default "00:00:00:00:00:00"
+	help
+	  Es la MAC de estación Wi-Fi del gateway, no la MAC del router ni la MAC
+	  del punto de acceso local. Use el valor impreso por el gateway al iniciar,
+	  con formato AA:BB:CC:DD:EE:FF. El valor cero o un formato incorrecto
+	  detiene el inicio de la radio. Cambiarlo requiere recompilar y grabar el
+	  nodo; no es la identidad firmware_node_id, que se guarda aparte en NVS.
+
+config TECLA_NODE_GATEWAY_WAKE_INITIAL_SECONDS
+	int "Cadencia inicial antes de recibir al gateway (segundos)"
+	range 30 65535
+	default 30
+	help
+	  Se usa si este firmware no tiene una cadencia válida guardada en NVS y aún
+	  no recibió una respuesta válida del gateway. El valor inicial de prueba es
+	  30 s. Una respuesta válida del gateway lo reemplaza y el nodo
+	  guarda la nueva cadencia en NVS. La cadencia recibida puede ser menor que
+	  este respaldo, hasta el mínimo protocolario de 30 s.
+
+endmenu
+
+menu "Sensores conectados y pines"
+
+config TECLA_NODE_SENSOR_DHT22
+	bool "Usar sensor DHT22"
+	default y
+	help
+	  Habilita temperatura y humedad relativa. El nodo toma una lectura por ciclo;
+	  no acumula ni promedia varias lecturas seguidas.
+
+config TECLA_NODE_SENSOR_VEML7700
+	bool "Usar sensor VEML7700"
+	default n
+	help
+	  Habilita la lectura de iluminancia del VEML7700. Comparte el bus I2C
+	  configurado abajo con ADS1115 si también está habilitado. La integración
+	  está fijada en 100 ms y el driver espera 120 ms; no se ajusta aquí.
+
+config TECLA_NODE_SENSOR_SEN0193
+	bool "Usar entradas SEN0193 mediante ADS1115"
+	default n
+	help
+	  Habilita las cuatro entradas analógicas A0-A3 del ADS1115. El firmware
+	  anuncia cuatro capacidades, pero eso no demuestra que haya sondas conectadas.
+	  La indicación de conexión requiere declarar el pull-down de 47 kOhm en cada
+	  canal y confirmar la separación de voltajes con el cableado real. Sin
+	  calibración individual conserva el diagnóstico en el log local; no publica
+	  porcentaje de humedad.
+
+config TECLA_NODE_SEN0193_SAMPLE_COUNT
+	int "Conversiones ADS1115 por entrada y despertar"
+	depends on TECLA_NODE_SENSOR_SEN0193
+	range 3 16
+	default 5
+	help
+	  Descarta una conversión después de cambiar el MUX y toma esta cantidad de
+	  muestras para calcular mediana y rango. El rango permite detectar lecturas
+	  inestables. No acumula lecturas entre ciclos.
+
+config TECLA_NODE_ADS1115_SUPPLY_MILLIVOLTS
+	int "Alimentación del ADS1115 para validar el rango de entrada (mV)"
+	depends on TECLA_NODE_SENSOR_SEN0193
+	range 2000 5500
+	default 3300
+	help
+	  La entrada analógica debe mantenerse dentro de los rieles de alimentación
+	  del ADS1115. Si alguna muestra supera este valor, se registra fuera de rango,
+	  separado de un error I2C. Configure el voltaje real del módulo.
+
+config TECLA_NODE_SEN0193_LOW_MAX_MILLIVOLTS
+	int "Límite experimental para señal baja (mV)"
+	depends on TECLA_NODE_SENSOR_SEN0193
+	range 0 1000
+	default 100
+	help
+	  Con un pull-down de 47 kOhm confirmado para ese canal, hasta este voltaje
+	  se indica PROBABLEMENTE_DESCONECTADO tras la persistencia configurada. Es una
+	  indicación experimental basada en la entrada vacía, no una prueba de salud.
+
+config TECLA_NODE_SEN0193_ANALOG_MIN_MILLIVOLTS
+	int "Límite experimental para señal analógica (mV)"
+	depends on TECLA_NODE_SENSOR_SEN0193
+	range 100 3000
+	default 300
+	help
+	  Desde este voltaje se indica PROBABLEMENTE_CONECTADO tras la persistencia,
+	  solo si el canal declara el pull-down de 47 kOhm. Entre los límites se informa
+	  AMBIGUO y no se publica humedad.
+
+config TECLA_NODE_SEN0193_DRY_MARGIN_MILLIVOLTS
+	int "Margen sobre la referencia seca (mV)"
+	depends on TECLA_NODE_SENSOR_SEN0193
+	range 0 500
+	default 150
+	help
+	  Acepta una lectura por encima del extremo seco hasta dry + margen para
+	  cubrir la variación observada del ADS1115. El porcentaje se limita a 0 %
+	  dentro de esta banda. No modifica la calibración ni confirma conexión física.
+
+config TECLA_NODE_SEN0193_CLASSIFIER_HYSTERESIS_MILLIVOLTS
+	int "Histéresis eléctrica experimental (mV)"
+	depends on TECLA_NODE_SENSOR_SEN0193
+	range 0 500
+	default 50
+	help
+	  Evita cambiar de estado por pequeñas variaciones alrededor de los umbrales.
+	  Junto con los límites, la banda debe caber entre ambos.
+
+config TECLA_NODE_SEN0193_STATE_PERSISTENCE_CYCLES
+	int "Ciclos consecutivos para confirmar indicio de conexión"
+	depends on TECLA_NODE_SENSOR_SEN0193
+	range 1 10
+	default 2
+	help
+	  Requiere que el nuevo estado candidato aparezca en este número de ciclos
+	  consecutivos antes de actualizar el estado estable del canal.
+
+config TECLA_NODE_ADS1115_A0_PULLDOWN_47K
+	bool "A0: instalar pull-down externo de 47 kOhm"
+	depends on TECLA_NODE_SENSOR_SEN0193
+	default y if IDF_TARGET_ESP32
+	help
+	  Active solo si hay una resistencia de 47 kOhm entre A0 y GND común,
+	  en paralelo con AOUT. El firmware no verifica físicamente el resistor.
+
+config TECLA_NODE_ADS1115_A1_PULLDOWN_47K
+	bool "A1: instalar pull-down externo de 47 kOhm"
+	depends on TECLA_NODE_SENSOR_SEN0193
+	default y if IDF_TARGET_ESP32
+	help
+	  Active solo si hay una resistencia de 47 kOhm entre A1 y GND común,
+	  en paralelo con AOUT. El firmware no verifica físicamente el resistor.
+
+config TECLA_NODE_ADS1115_A2_PULLDOWN_47K
+	bool "A2: instalar pull-down externo de 47 kOhm"
+	depends on TECLA_NODE_SENSOR_SEN0193
+	default y if IDF_TARGET_ESP32
+	help
+	  Active solo si hay una resistencia de 47 kOhm entre A2 y GND común,
+	  en paralelo con AOUT. El firmware no verifica físicamente el resistor.
+
+config TECLA_NODE_ADS1115_A3_PULLDOWN_47K
+	bool "A3: instalar pull-down externo de 47 kOhm"
+	depends on TECLA_NODE_SENSOR_SEN0193
+	default y if IDF_TARGET_ESP32
+	help
+	  Active solo si hay una resistencia de 47 kOhm entre A3 y GND común,
+	  en paralelo con AOUT. El firmware no verifica físicamente el resistor.
+
+config TECLA_NODE_SEN0193_A0_DRY_MILLIVOLTS
+	int "A0: calibración individual al aire/seco (mV; 0 = sin calibrar)"
+	depends on TECLA_NODE_SENSOR_SEN0193
+	range 0 3299
+	default 2596 if IDF_TARGET_ESP32
+	help
+	  Registre la lectura de esta misma sonda en este canal y con el resistor
+	  definitivo. Debe ser mayor que su referencia mojada.
+
+config TECLA_NODE_SEN0193_A0_WET_MILLIVOLTS
+	int "A0: calibración individual mojado (mV; 0 = sin calibrar)"
+	depends on TECLA_NODE_SENSOR_SEN0193
+	range 0 3299
+	default 925 if IDF_TARGET_ESP32
+	help
+	  Use la lectura de la misma sonda en agua, sin mojar la electrónica, en el
+	  mismo canal y con el resistor definitivo.
+
+config TECLA_NODE_SEN0193_A0_PRESENCE_VALIDATED
+	bool "A0: separación entre entrada vacía y sonda validada"
+	depends on TECLA_NODE_SENSOR_SEN0193
+	default y if IDF_TARGET_ESP32
+	help
+	  Perfil provisional compartido por A0-A3. Supone un pull-down fisico de
+	  47 kOhm instalado en este canal; el firmware no verifica el resistor.
+	  Mantenga editable por canal para poder individualizarlo mas adelante.
+
+config TECLA_NODE_SEN0193_A1_DRY_MILLIVOLTS
+	int "A1: calibración individual al aire/seco (mV; 0 = sin calibrar)"
+	depends on TECLA_NODE_SENSOR_SEN0193
+	range 0 3299
+	default 2596 if IDF_TARGET_ESP32
+
+config TECLA_NODE_SEN0193_A1_WET_MILLIVOLTS
+	int "A1: calibración individual mojado (mV; 0 = sin calibrar)"
+	depends on TECLA_NODE_SENSOR_SEN0193
+	range 0 3299
+	default 925 if IDF_TARGET_ESP32
+
+config TECLA_NODE_SEN0193_A1_PRESENCE_VALIDATED
+	bool "A1: separación entre entrada vacía y sonda validada"
+	depends on TECLA_NODE_SENSOR_SEN0193
+	default y if IDF_TARGET_ESP32
+	help
+	  Perfil provisional compartido por A0-A3. Supone un pull-down fisico de
+	  47 kOhm instalado en este canal; el firmware no verifica el resistor.
+	  Mantenga editable por canal para poder individualizarlo mas adelante.
+
+config TECLA_NODE_SEN0193_A2_DRY_MILLIVOLTS
+	int "A2: calibración individual al aire/seco (mV; 0 = sin calibrar)"
+	depends on TECLA_NODE_SENSOR_SEN0193
+	range 0 3299
+	default 2596 if IDF_TARGET_ESP32
+
+config TECLA_NODE_SEN0193_A2_WET_MILLIVOLTS
+	int "A2: calibración individual mojado (mV; 0 = sin calibrar)"
+	depends on TECLA_NODE_SENSOR_SEN0193
+	range 0 3299
+	default 925 if IDF_TARGET_ESP32
+
+config TECLA_NODE_SEN0193_A2_PRESENCE_VALIDATED
+	bool "A2: separación entre entrada vacía y sonda validada"
+	depends on TECLA_NODE_SENSOR_SEN0193
+	default y if IDF_TARGET_ESP32
+	help
+	  Perfil provisional compartido por A0-A3. Supone un pull-down fisico de
+	  47 kOhm instalado en este canal; el firmware no verifica el resistor.
+	  Mantenga editable por canal para poder individualizarlo mas adelante.
+
+config TECLA_NODE_SEN0193_A3_DRY_MILLIVOLTS
+	int "A3: calibración individual al aire/seco (mV; 0 = sin calibrar)"
+	depends on TECLA_NODE_SENSOR_SEN0193
+	range 0 3299
+	default 2596 if IDF_TARGET_ESP32
+
+config TECLA_NODE_SEN0193_A3_WET_MILLIVOLTS
+	int "A3: calibración individual mojado (mV; 0 = sin calibrar)"
+	depends on TECLA_NODE_SENSOR_SEN0193
+	range 0 3299
+	default 925 if IDF_TARGET_ESP32
+
+config TECLA_NODE_SEN0193_A3_PRESENCE_VALIDATED
+	bool "A3: separación entre entrada vacía y sonda validada"
+	depends on TECLA_NODE_SENSOR_SEN0193
+	default y if IDF_TARGET_ESP32
+	help
+	  Perfil provisional compartido por A0-A3. Supone un pull-down fisico de
+	  47 kOhm instalado en este canal; el firmware no verifica el resistor.
+	  Mantenga editable por canal para poder individualizarlo mas adelante.
+
+config TECLA_NODE_DHT22_GPIO
+	int "GPIO de datos del DHT22"
+	depends on TECLA_NODE_SENSOR_DHT22
+	default 4
+	range 0 21 if IDF_TARGET_ESP32C3
+	range 0 39 if IDF_TARGET_ESP32
+	help
+	  Elija el GPIO realmente conectado al pin DATA. En ESP32-WROOM no use
+	  GPIO34-GPIO39: son solo entrada y el DHT22 necesita comunicación bidireccional.
+
+config TECLA_NODE_I2C_SDA_GPIO
+	int "GPIO SDA del bus I2C"
+	depends on TECLA_NODE_SENSOR_VEML7700 || TECLA_NODE_SENSOR_SEN0193
+	default 5 if IDF_TARGET_ESP32C3
+	default 32 if IDF_TARGET_ESP32
+	range 0 21 if IDF_TARGET_ESP32C3
+	range 0 39 if IDF_TARGET_ESP32
+
+config TECLA_NODE_I2C_SCL_GPIO
+	int "GPIO SCL del bus I2C"
+	depends on TECLA_NODE_SENSOR_VEML7700 || TECLA_NODE_SENSOR_SEN0193
+	default 6 if IDF_TARGET_ESP32C3
+	default 33 if IDF_TARGET_ESP32
+	range 0 21 if IDF_TARGET_ESP32C3
+	range 0 39 if IDF_TARGET_ESP32
+
+config TECLA_NODE_VEML7700_ADDRESS
+	hex "Dirección I2C del VEML7700"
+	depends on TECLA_NODE_SENSOR_VEML7700
+	default 0x10
+	range 0x03 0x77
+
+config TECLA_NODE_ADS1115_ADDRESS
+	hex "Dirección I2C del ADS1115"
+	depends on TECLA_NODE_SENSOR_SEN0193
+	default 0x48
+	range 0x48 0x4b
+	help
+	  Depende del cableado de ADDR en el módulo ADS1115; 0x48 corresponde a ADDR conectado a GND.
+
+config TECLA_NODE_ADS1115_SENSOR_1_CHANNEL
+	int "Canal ADS1115 para la entrada SEN0193 1"
+	depends on TECLA_NODE_SENSOR_SEN0193
+	range 0 3
+	default 0
+
+config TECLA_NODE_ADS1115_SENSOR_2_CHANNEL
+	int "Canal ADS1115 para la entrada SEN0193 2"
+	depends on TECLA_NODE_SENSOR_SEN0193
+	range 0 3
+	default 1
+
+config TECLA_NODE_ADS1115_SENSOR_3_CHANNEL
+	int "Canal ADS1115 para la entrada SEN0193 3"
+	depends on TECLA_NODE_SENSOR_SEN0193
+	range 0 3
+	default 2
+
+config TECLA_NODE_ADS1115_SENSOR_4_CHANNEL
+	int "Canal ADS1115 para la entrada SEN0193 4"
+	depends on TECLA_NODE_SENSOR_SEN0193
+	range 0 3
+	default 3
+
+endmenu
+
+menu "Medición del divisor de batería"
+
+config TECLA_NODE_BATTERY_DIVIDER_ENABLE
+	bool "Leer el divisor de batería al despertar"
+	default y
+	help
+	  Desactive esta opción si este nodo no tiene conectado un divisor al ADC.
+	  Si se desactiva, no se calcula ni reporta porcentaje de batería. Cuando se
+	  activa, promedia varias conversiones dentro del mismo despertar; no conserva
+	  muestras entre sueños. El porcentaje sigue siendo una estimación. La política
+	  compartida asigna 10/20/40/60 min según supera 50/25/10%; esos valores se
+	  mantienen iguales en gateway y nodos y no se ajustan por separado aquí.
+
+config TECLA_NODE_BATTERY_ADC_SAMPLE_COUNT
+	int "Conversiones ADC para promediar batería"
+	depends on TECLA_NODE_BATTERY_DIVIDER_ENABLE
+	range 4 64
+	default 16
+	help
+	  Las conversiones se toman al despertar y se promedian antes de estimar el
+	  voltaje. Las muestras fallidas se excluyen; se requieren al menos cuatro
+	  válidas y se descartan la mayor y la menor antes de promediar. Se reporta
+	  el voltaje aunque no permita estimar porcentaje. No mide corriente ni
+	  capacidad restante.
+
+config TECLA_NODE_BATTERY_ADC_CHANNEL
+	int "Canal ADC1 conectado al punto medio del divisor (GPIO según tabla)"
+	depends on TECLA_NODE_BATTERY_DIVIDER_ENABLE && (IDF_TARGET_ESP32C3 || IDF_TARGET_ESP32)
+	default 0 if IDF_TARGET_ESP32C3
+	default 6 if IDF_TARGET_ESP32
+	range 0 4 if IDF_TARGET_ESP32C3
+	range 0 7 if IDF_TARGET_ESP32
+	help
+	  ESP32-C3 SuperMini: canal 0 = GPIO0, canal 1 = GPIO1,
+	  canal 2 = GPIO2, canal 3 = GPIO3, canal 4 = GPIO4.
+	  ESP32-WROOM-32: canal 0 = GPIO36, 3 = GPIO39, 4 = GPIO32,
+	  5 = GPIO33, 6 = GPIO34, 7 = GPIO35.
+	  Cambie el canal solo si el punto medio del divisor está conectado a otro
+	  pin ADC1 compatible. No use ADC2 porque comparte recursos con Wi-Fi.
+	  Para el circuito C3 descrito: divisor en GPIO0 / ADC1_CH0.
+
+config TECLA_NODE_BATTERY_DIVIDER_TOP_OHMS
+	int "Resistencia entre batería positiva y punto medio (ohms)"
+	depends on TECLA_NODE_BATTERY_DIVIDER_ENABLE
+	range 1000 1000000
+	default 220000
+
+config TECLA_NODE_BATTERY_DIVIDER_BOTTOM_OHMS
+	int "Resistencia entre punto medio y GND (ohms)"
+	depends on TECLA_NODE_BATTERY_DIVIDER_ENABLE
+	range 1000 1000000
+	default 100000
+
+config TECLA_NODE_BATTERY_EMPTY_MV
+	int "Voltaje de celda usado como 0 por ciento aproximado (mV)"
+	depends on TECLA_NODE_BATTERY_DIVIDER_ENABLE
+	range 2000 3500
+	default 2500
+	help
+	  Valor inicial orientativo para una celda LiFePO4. Ajustar al modelo de
+	  batería y a la medición real antes de confiar en la autonomía. El valor
+	  configurado para 100 por ciento debe ser mayor que este extremo.
+
+config TECLA_NODE_BATTERY_FULL_MV
+	int "Voltaje de celda usado como 100 por ciento aproximado (mV)"
+	depends on TECLA_NODE_BATTERY_DIVIDER_ENABLE
+	range 3000 4500
+	default 3650
+	help
+	  Valor inicial orientativo para una celda LiFePO4. La conversión lineal es
+	  una estimación y no una curva de carga calibrada. Debe ser mayor que el
+	  voltaje usado como 0 por ciento.
+
+endmenu
+
+menu "Wi-Fi y búsqueda del canal del gateway"
+
+config TECLA_NODE_WIFI_COUNTRY_CODE
+	string "País de instalación (código ISO de dos letras)"
+	default "MX"
+	depends on TECLA_NODE_ESPNOW_ENABLE
+	help
+	  Escriba el mismo país en gateway y nodos. El código limita los canales
+	  disponibles para la radio. Si se cambia el país, vuelva a compilar todos
+	  los equipos de la instalación.
+
+config TECLA_NODE_ESPNOW_INITIAL_CHANNEL
+	int "Canal inicial preferido (1-14)"
+	range 1 14
+	default 1
+	depends on TECLA_NODE_ESPNOW_ENABLE
+	help
+	  Se usa si aún no hay un canal confirmado guardado en NVS. Un canal guardado
+	  válido tiene prioridad. Si el canal inicial queda fuera del rango de búsqueda,
+	  el firmware comienza por el primer canal del rango. El país también puede
+	  limitar los canales; si este canal no está permitido, se usa el primero válido
+	  del rango configurado.
+
+config TECLA_NODE_ESPNOW_SCAN_FIRST_CHANNEL
+	int "Primer canal del rango de búsqueda"
+	range 1 14
+	default 1
+	depends on TECLA_NODE_ESPNOW_ENABLE
+	help
+	  Junto con el último canal define el rango que recorrerá el nodo cuando no
+	  encuentre al gateway en el canal recordado. En México el valor predeterminado
+	  cubre del 1 al 13. El rango debe estar permitido en el país seleccionado e
+	  incluir el canal de respaldo del gateway cuando se use sin router.
+
+config TECLA_NODE_ESPNOW_SCAN_LAST_CHANNEL
+	int "Último canal del rango de búsqueda"
+	range 1 14
+	default 13
+	depends on TECLA_NODE_ESPNOW_ENABLE
+	help
+	  Debe ser igual o mayor que el primer canal. Un cambio del router dentro del
+	  rango no requiere reprogramar el nodo; fuera del rango, ajuste ambos extremos
+	  y vuelva a compilar gateway y nodos. El nodo no intentará canales fuera de
+	  este rango aunque el canal recordado o inicial sea distinto.
+
+config TECLA_NODE_MANAGEMENT_WINDOW_MS
+	int "Duración total para localizar y atender al gateway (ms)"
+	range 3000 30000
+	default 30000
+	depends on TECLA_NODE_ESPNOW_ENABLE
+	help
+	  Incluye la búsqueda y la espera de una respuesta correlacionada. Con canales
+	  1-13 e intervalo de aviso de 1500 ms, 30000 ms deja margen para recorrer el
+	  rango. Si lo reduce, puede no alcanzar el gateway en todos los canales.
+
+config TECLA_NODE_MANAGEMENT_RETRY_MS
+	int "Intervalo entre avisos durante la búsqueda (ms)"
+	range 250 5000
+	default 1500
+	depends on TECLA_NODE_ESPNOW_ENABLE
+	help
+	  En cada intervalo el nodo transmite el mismo aviso y escucha la respuesta;
+	  no espera a terminar todo el recorrido para empezar a escuchar.
+
+endmenu
+
+menu "Reintentos, confirmaciones y sueño"
+
+config TECLA_NODE_RADIO_MAX_RETRIES
+	int "Repeticiones de un envío de radio"
+	range 0 5
+	default 2
+	depends on TECLA_NODE_ESPNOW_ENABLE
+	help
+	  Es el número de repeticiones después del primer envío. Por ejemplo, 2 son
+	  como máximo 3 intentos de la misma trama.
+
+config TECLA_NODE_ACK_TIMEOUT_MS
+	int "Espera máxima por confirmación de radio (ms)"
+	range 500 10000
+	default 2000
+	depends on TECLA_NODE_ESPNOW_ENABLE
+	help
+	  Tiempo que espera una respuesta del gateway antes de repetir la trama actual.
+
+config TECLA_NODE_RADIO_RETRY_BACKOFF_MS
+	int "Pausa base entre repeticiones de radio (ms)"
+	range 100 2000
+	default 250
+	depends on TECLA_NODE_ESPNOW_ENABLE
+
+config TECLA_NODE_RETRY_JITTER_MAX_SECONDS
+	int "Variación de espera al dormir para separar nodos (s)"
+	range 0 30
+	default 10
+	depends on TECLA_NODE_ESPNOW_ENABLE && TECLA_NODE_TIMER_DEEP_SLEEP
+	help
+	  Añade una variación aleatoria pequeña tras ciclos normales y reintentos,
+	  para reducir la coincidencia repetida de varios nodos al despertar juntos.
+
+choice TECLA_NODE_SLEEP_MODE
+	prompt "Modo de ciclo del nodo"
+	depends on TECLA_NODE_ESPNOW_ENABLE
+	default TECLA_NODE_TIMER_DEEP_SLEEP
+	help
+	  Elija si el nodo debe permanecer despierto entre ciclos o entrar en sueño
+	  profundo temporizado. Solo uno de los modos puede estar activo.
+
+config TECLA_NODE_KEEP_AWAKE_FOR_TESTS
+	bool "Mantener despierto y repetir ciclos para pruebas"
+	help
+	  Evita el sueño profundo y mantiene el nodo despierto durante las pruebas.
+	  Tras cada ciclo espera el intervalo indicado por el gateway y luego vuelve
+	  a enviar su aviso de vida; si no recibe respuesta, conserva la última
+	  cadencia guardada o usa la cadencia inicial configurada si todavía no recibió ninguna.
+	  Aumenta el consumo; desactive este modo antes de usar el nodo con batería.
+
+config TECLA_NODE_TIMER_DEEP_SLEEP
+	bool "Dormir con temporizador al terminar cada ciclo"
+	help
+	  El nodo duerme el intervalo recibido del gateway y lo conserva en NVS.
+	  Si nunca recibió una respuesta válida, usa la cadencia inicial configurada;
+	  si pierde comunicación después, conserva la última cadencia guardada.
+	  La variación anti-colisión no cambia la cadencia decidida por el gateway.
+
+endchoice
+endmenu
+
+endmenu

@@ -21,12 +21,16 @@
 #include "espnow_tx_gate.h"
 #include "tecla_wire_v3.h"
 #include "ciclo_nodo.h"
+#include "channel_scan_policy.h"
 #include "../configuracion/configuracion_sensores.h"
 #include "../configuracion/command_config_state.h"
 #include "../configuracion/manifest_config_state.h"
+#include "../sensors/sensor_validation.h"
 #include "../storage/command_config_nvs.h"
 #include "../storage/configuracion_nvs.h"
+#include "../storage/cadencia_gateway_nvs.h"
 #include "../storage/manifest_config_nvs.h"
+#include "../storage/node_radio_channel_nvs.h"
 
 #if __has_include("node_config.local.h")
 #include "node_config.local.h"
@@ -34,11 +38,42 @@
 #include "node_config.example.h"
 #endif
 
+// menuconfig define el canal inicial; NVS conserva el último canal confirmado.
+#if defined(CONFIG_TECLA_NODE_ESPNOW_INITIAL_CHANNEL)
+#undef TECLA_ESPNOW_CHANNEL
+#define TECLA_ESPNOW_CHANNEL CONFIG_TECLA_NODE_ESPNOW_INITIAL_CHANNEL
+#endif
+
 #define NODE_V3_RX_QUEUE_LENGTH 4U
-#define NODE_V3_MAX_RETRIES 2U
-#define NODE_V3_RETRY_BACKOFF_MS 250U
-#define NODE_V3_MANAGEMENT_WINDOW_MS 10000U
-#define NODE_V3_MANAGEMENT_RETRY_MS 1500U
+#ifndef CONFIG_TECLA_NODE_RADIO_MAX_RETRIES
+#define CONFIG_TECLA_NODE_RADIO_MAX_RETRIES 2
+#endif
+#ifndef CONFIG_TECLA_NODE_RADIO_RETRY_BACKOFF_MS
+#define CONFIG_TECLA_NODE_RADIO_RETRY_BACKOFF_MS 250
+#endif
+#ifndef CONFIG_TECLA_NODE_MANAGEMENT_WINDOW_MS
+#define CONFIG_TECLA_NODE_MANAGEMENT_WINDOW_MS 30000
+#endif
+#ifndef CONFIG_TECLA_NODE_MANAGEMENT_RETRY_MS
+#define CONFIG_TECLA_NODE_MANAGEMENT_RETRY_MS 1500
+#endif
+#define NODE_V3_MAX_RETRIES CONFIG_TECLA_NODE_RADIO_MAX_RETRIES
+#define NODE_V3_RETRY_BACKOFF_MS CONFIG_TECLA_NODE_RADIO_RETRY_BACKOFF_MS
+#define NODE_V3_MANAGEMENT_WINDOW_MS CONFIG_TECLA_NODE_MANAGEMENT_WINDOW_MS
+#define NODE_V3_MANAGEMENT_RETRY_MS CONFIG_TECLA_NODE_MANAGEMENT_RETRY_MS
+#ifndef CONFIG_TECLA_NODE_ESPNOW_SCAN_FIRST_CHANNEL
+#define CONFIG_TECLA_NODE_ESPNOW_SCAN_FIRST_CHANNEL 1U
+#endif
+#ifndef CONFIG_TECLA_NODE_ESPNOW_SCAN_LAST_CHANNEL
+#define CONFIG_TECLA_NODE_ESPNOW_SCAN_LAST_CHANNEL 13U
+#endif
+#define NODE_V3_SCAN_FIRST_CHANNEL CONFIG_TECLA_NODE_ESPNOW_SCAN_FIRST_CHANNEL
+#define NODE_V3_SCAN_LAST_CHANNEL CONFIG_TECLA_NODE_ESPNOW_SCAN_LAST_CHANNEL
+#if defined(CONFIG_TECLA_NODE_ESPNOW_ENABLE) && \
+    CONFIG_TECLA_NODE_ESPNOW_ENABLE && \
+    NODE_V3_SCAN_FIRST_CHANNEL > NODE_V3_SCAN_LAST_CHANNEL
+#error "El primer canal de busqueda debe ser menor o igual que el ultimo"
+#endif
 #define NODE_V3_TX_CALLBACK_TIMEOUT_MS 500U
 
 typedef struct {
@@ -53,6 +88,7 @@ static uint32_t s_management_seq;
 static uint32_t s_command_ack_seq;
 static uint8_t s_boot_id[16];
 static uint8_t s_gateway_mac[ESP_NOW_ETH_ALEN];
+static uint8_t s_current_channel;
 static QueueHandle_t s_rx_queue;
 static QueueHandle_t s_tx_status_queue;
 static SemaphoreHandle_t s_tx_mutex;
@@ -61,6 +97,24 @@ static bool s_radio_ready;
 static bool s_manifest_applied;
 static tecla_wire_v3_manifest_config_t s_manifest_config;
 static tecla_node_command_state_t s_command_state;
+
+static bool channel_is_valid(uint8_t channel)
+{
+    return channel >= 1U && channel <= 14U;
+}
+
+static void remember_current_channel(void)
+{
+    uint8_t channel = 0U;
+    wifi_second_chan_t second_channel = WIFI_SECOND_CHAN_NONE;
+    if (esp_wifi_get_channel(&channel, &second_channel) != ESP_OK ||
+        !channel_is_valid(channel)) return;
+    s_current_channel = channel;
+    const esp_err_t save_err = tecla_node_radio_channel_nvs_save(channel);
+    if (save_err != ESP_OK)
+        ESP_LOGW(TAG, "Canal %u recibido del gateway, pero no se guardó en NVS (%s)",
+            (unsigned)channel, esp_err_to_name(save_err));
+}
 
 static void record_send_callback(esp_now_send_status_t status)
 {
@@ -159,6 +213,39 @@ static bool mac_is_configured_unicast(const uint8_t mac[ESP_NOW_ETH_ALEN])
     return aggregate != 0U && (mac[0] & 1U) == 0U;
 }
 
+#if defined(CONFIG_TECLA_NODE_GATEWAY_STA_MAC)
+static int mac_hex_value(char character)
+{
+    if (character >= '0' && character <= '9') return character - '0';
+    if (character >= 'a' && character <= 'f') return character - 'a' + 10;
+    if (character >= 'A' && character <= 'F') return character - 'A' + 10;
+    return -1;
+}
+#endif
+
+static bool parse_gateway_mac(uint8_t mac_out[ESP_NOW_ETH_ALEN])
+{
+    if (mac_out == NULL) return false;
+#if defined(CONFIG_TECLA_NODE_GATEWAY_STA_MAC)
+    const char *text = CONFIG_TECLA_NODE_GATEWAY_STA_MAC;
+    if (text == NULL || strlen(text) != 17U) return false;
+    for (size_t i = 0U; i < ESP_NOW_ETH_ALEN; ++i) {
+        const size_t offset = i * 3U;
+        const int high = mac_hex_value(text[offset]);
+        const int low = mac_hex_value(text[offset + 1U]);
+        if (high < 0 || low < 0 ||
+            (i < ESP_NOW_ETH_ALEN - 1U && text[offset + 2U] != ':'))
+            return false;
+        mac_out[i] = (uint8_t)((high << 4) | low);
+    }
+    return text[17] == '\0';
+#else
+    const uint8_t fallback[ESP_NOW_ETH_ALEN] = TECLA_GATEWAY_STA_MAC;
+    memcpy(mac_out, fallback, sizeof(fallback));
+    return true;
+#endif
+}
+
 static void receive_callback(const esp_now_recv_info_t *info,
                              const uint8_t *data, int data_len)
 {
@@ -178,12 +265,35 @@ static esp_err_t initialize_radio(uint32_t firmware_node_id)
     if (s_radio_ready) {
         return s_firmware_node_id == firmware_node_id ? ESP_OK : ESP_ERR_INVALID_STATE;
     }
-    const uint8_t configured_gateway_mac[ESP_NOW_ETH_ALEN] = TECLA_GATEWAY_STA_MAC;
-    if (!mac_is_configured_unicast(configured_gateway_mac) ||
-        TECLA_ESPNOW_CHANNEL < 1U || TECLA_ESPNOW_CHANNEL > 14U) {
-        ESP_LOGE(TAG, "Radio v3 requiere MAC unicast local del gateway y canal valido");
+    uint8_t configured_gateway_mac[ESP_NOW_ETH_ALEN] = {0};
+    if (!parse_gateway_mac(configured_gateway_mac) ||
+        !mac_is_configured_unicast(configured_gateway_mac) ||
+        !channel_is_valid(TECLA_ESPNOW_CHANNEL) ||
+        NODE_V3_SCAN_FIRST_CHANNEL < 1U || NODE_V3_SCAN_FIRST_CHANNEL > 14U ||
+        NODE_V3_SCAN_LAST_CHANNEL < NODE_V3_SCAN_FIRST_CHANNEL ||
+        NODE_V3_SCAN_LAST_CHANNEL > 14U) {
+        ESP_LOGE(TAG, "Revise la MAC STA del gateway (AA:BB:CC:DD:EE:FF) y el rango de canales en menuconfig");
         return ESP_ERR_INVALID_ARG;
     }
+    s_current_channel = TECLA_ESPNOW_CHANNEL;
+    if (s_current_channel < NODE_V3_SCAN_FIRST_CHANNEL ||
+        s_current_channel > NODE_V3_SCAN_LAST_CHANNEL)
+        s_current_channel = NODE_V3_SCAN_FIRST_CHANNEL;
+    uint8_t stored_channel = 0U;
+    bool stored_channel_found = false;
+    const esp_err_t channel_load_err = tecla_node_radio_channel_nvs_load(
+        &stored_channel, &stored_channel_found);
+    if (channel_load_err == ESP_OK && stored_channel_found &&
+        stored_channel >= NODE_V3_SCAN_FIRST_CHANNEL &&
+        stored_channel <= NODE_V3_SCAN_LAST_CHANNEL)
+        s_current_channel = stored_channel;
+    else if (channel_load_err == ESP_OK && stored_channel_found)
+        ESP_LOGW(TAG, "Canal guardado %u está fuera del rango configurado %u-%u; se usará el primer canal permitido",
+            (unsigned)stored_channel, (unsigned)NODE_V3_SCAN_FIRST_CHANNEL,
+            (unsigned)NODE_V3_SCAN_LAST_CHANNEL);
+    else if (channel_load_err != ESP_OK)
+        ESP_LOGW(TAG, "No se pudo leer el canal guardado; se usará el primer canal configurado (%s)",
+            esp_err_to_name(channel_load_err));
     memcpy(s_gateway_mac, configured_gateway_mac, sizeof(s_gateway_mac));
     s_rx_queue = xQueueCreate(NODE_V3_RX_QUEUE_LENGTH, sizeof(node_v3_rx_item_t));
     if (s_rx_queue == NULL) return ESP_ERR_NO_MEM;
@@ -200,17 +310,30 @@ static esp_err_t initialize_radio(uint32_t firmware_node_id)
 
     const wifi_init_config_t wifi_config = WIFI_INIT_CONFIG_DEFAULT();
     if ((err = esp_wifi_init(&wifi_config)) != ESP_OK) return err;
+#if defined(CONFIG_TECLA_NODE_WIFI_COUNTRY_CODE)
+// El país limita los canales que el nodo puede buscar y usar.
+    if ((err = esp_wifi_set_country_code(
+            CONFIG_TECLA_NODE_WIFI_COUNTRY_CODE, false)) != ESP_OK) return err;
+#endif
     if ((err = esp_wifi_set_storage(WIFI_STORAGE_RAM)) != ESP_OK) return err;
     if ((err = esp_wifi_set_mode(WIFI_MODE_STA)) != ESP_OK) return err;
     if ((err = esp_wifi_start()) != ESP_OK) return err;
-    if ((err = esp_wifi_set_channel(TECLA_ESPNOW_CHANNEL,
-                                    WIFI_SECOND_CHAN_NONE)) != ESP_OK) return err;
+    err = esp_wifi_set_channel(s_current_channel, WIFI_SECOND_CHAN_NONE);
+    if (err != ESP_OK && s_current_channel != NODE_V3_SCAN_FIRST_CHANNEL) {
+        ESP_LOGW(TAG, "Canal guardado %u no está permitido (%s); se usará %u y se recorrerá el rango",
+            (unsigned)s_current_channel, esp_err_to_name(err),
+            (unsigned)NODE_V3_SCAN_FIRST_CHANNEL);
+        s_current_channel = NODE_V3_SCAN_FIRST_CHANNEL;
+        err = esp_wifi_set_channel(s_current_channel, WIFI_SECOND_CHAN_NONE);
+    }
+    if (err != ESP_OK) return err;
     if ((err = esp_now_init()) != ESP_OK) return err;
     if ((err = esp_now_register_send_cb(send_callback)) != ESP_OK) return err;
 
     esp_now_peer_info_t peer = {0};
     memcpy(peer.peer_addr, s_gateway_mac, ESP_NOW_ETH_ALEN);
-    peer.channel = TECLA_ESPNOW_CHANNEL;
+// El canal 0 usa el canal actual de la radio.
+    peer.channel = 0U;
     peer.ifidx = WIFI_IF_STA;
     peer.encrypt = false;
     if ((err = esp_now_add_peer(&peer)) != ESP_OK) return err;
@@ -219,7 +342,10 @@ static esp_err_t initialize_radio(uint32_t firmware_node_id)
     generate_boot_id(s_boot_id);
     s_firmware_node_id = firmware_node_id;
     s_radio_ready = true;
-    ESP_LOGW(TAG, "ESP-NOW v3 unicast activo sin CCMP (peer encrypt=false)");
+    ESP_LOGI(TAG, "Radio lista en canal %u; si no hay respuesta buscará canales %u-%u",
+        (unsigned)s_current_channel, (unsigned)NODE_V3_SCAN_FIRST_CHANNEL,
+        (unsigned)NODE_V3_SCAN_LAST_CHANNEL);
+    ESP_LOGW(TAG, "ESP-NOW unicast activo sin CCMP (peer encrypt=false)");
     return ESP_OK;
 }
 
@@ -239,23 +365,34 @@ static void fill_capabilities(tecla_wire_v3_capabilities_t *capabilities)
 {
     if (capabilities == NULL) return;
     memset(capabilities, 0, sizeof(*capabilities));
-#if TECLA_PROFILE_HAS_DHT22
+#if TECLA_NODE_HAS_DHT22
     tecla_wire_v3_capability_t *dht =
         &capabilities->slots[capabilities->slot_count++];
-    dht->slot_code = 0x01U;
+    dht->slot_code = TECLA_WIRE_V3_SLOT_DHT22_1;
     dht->measurement_count = 2U;
-    dht->measurement_codes[0] = 1U; /* Temperatura */
-    dht->measurement_codes[1] = 2U; /* Humedad relativa */
+    dht->measurement_codes[0] = 1U; // Temperatura
+    dht->measurement_codes[1] = 2U; // Humedad relativa
 #endif
-#if TECLA_PROFILE_HAS_VEML7700
+#if TECLA_NODE_HAS_VEML7700
     tecla_wire_v3_capability_t *light =
         &capabilities->slots[capabilities->slot_count++];
-    light->slot_code = 0x02U;
+    light->slot_code = TECLA_WIRE_V3_SLOT_VEML7700_1;
     light->measurement_count = 1U;
-    light->measurement_codes[0] = 7U; /* Iluminancia */
+    light->measurement_codes[0] = 7U; // Iluminancia
 #endif
-    /* SEN0193 is intentionally not announced until ADS1115, scale and
-     * calibration are active in this firmware profile. */
+#if TECLA_NODE_HAS_SEN0193
+    const uint8_t sensor_slots[4] = {
+        TECLA_WIRE_V3_SLOT_SEN0193_A0, TECLA_WIRE_V3_SLOT_SEN0193_A1,
+        TECLA_WIRE_V3_SLOT_SEN0193_A2, TECLA_WIRE_V3_SLOT_SEN0193_A3,
+    };
+    for (size_t i = 0U; i < sizeof(sensor_slots) / sizeof(sensor_slots[0]); ++i) {
+        tecla_wire_v3_capability_t *soil =
+            &capabilities->slots[capabilities->slot_count++];
+        soil->slot_code = sensor_slots[i];
+        soil->measurement_count = 1U;
+        soil->measurement_codes[0] = TECLA_WIRE_V3_MEASUREMENT_SOIL_MOISTURE_PERCENT;
+    }
+#endif
 }
 
 static esp_err_t send_capabilities(uint32_t wake_seq)
@@ -278,9 +415,10 @@ static esp_err_t send_capabilities(uint32_t wake_seq)
 
 static esp_err_t send_wake_heartbeat(
     const tecla_configuracion_nodo_t *configuration, uint32_t wake_seq,
+    const tecla_battery_reading_t *battery,
     uint8_t frame[TECLA_WIRE_V3_MAX_FRAME_SIZE], size_t *frame_len)
 {
-    if (configuration == NULL || frame == NULL || frame_len == NULL)
+    if (configuration == NULL || battery == NULL || frame == NULL || frame_len == NULL)
         return ESP_ERR_INVALID_ARG;
     tecla_wire_v3_header_t header = {
         .firmware_node_id = s_firmware_node_id,
@@ -291,6 +429,8 @@ static esp_err_t send_wake_heartbeat(
     tecla_wire_v3_message_t message = {0};
     message.heartbeat.command_config_revision_applied =
         s_command_state.applied_revision;
+    message.heartbeat.battery_millivolts = battery->battery_millivolts;
+    message.heartbeat.battery_percent = battery->percent_estimate;
     message.heartbeat.effective_mode = mode_to_wire(configuration->estado_operativo);
     message.heartbeat.last_command_present = s_command_state.last_applied_present;
     if (s_command_state.last_applied_present) {
@@ -456,8 +596,7 @@ static esp_err_t process_command_config(
         s_command_state = pending;
     }
 
-    /* A pending command resumes only after a fresh server-authorized dispatch.
-     * The node has no trusted UTC clock to enforce command expiry by itself. */
+// Reintenta una orden pendiente solo tras una autorización nueva del servidor.
     const esp_err_t received_err = send_command_ack(command, 0U,
         TECLA_WIRE_V3_COMMAND_ACK_RECEIVED_NODE, 0U);
     if (received_err != ESP_OK)
@@ -465,13 +604,9 @@ static esp_err_t process_command_config(
                  esp_err_to_name(received_err));
 
     tecla_configuracion_nodo_t next_runtime = *runtime_configuration;
-    const tecla_node_manifest_status_t apply_status =
-        tecla_node_manifest_apply_runtime(&s_manifest_config, &capabilities,
-                                           &next_runtime);
-    if (apply_status != TECLA_NODE_MANIFEST_OK) {
-        reason = apply_status == TECLA_NODE_MANIFEST_UNSUPPORTED_CAPABILITY
-            ? TECLA_NODE_COMMAND_REASON_UNSUPPORTED_SLOT
-            : TECLA_NODE_COMMAND_REASON_MANIFEST_MISMATCH;
+    if (!tecla_node_command_apply_runtime(command, &s_manifest_config,
+            &capabilities, &next_runtime)) {
+        reason = TECLA_NODE_COMMAND_REASON_MANIFEST_MISMATCH;
         persist_command_rejection(command, reason);
         return send_command_ack(command, s_command_state.applied_revision,
                                 TECLA_WIRE_V3_COMMAND_ACK_REJECTED, reason);
@@ -485,18 +620,28 @@ static esp_err_t process_command_config(
                                reason);
         return config_err;
     }
+    tecla_wire_v3_manifest_config_t next_manifest = s_manifest_config;
+    next_manifest.sample_interval_s = command->sample_interval_s;
+    const esp_err_t manifest_err = tecla_node_manifest_nvs_save(
+        s_firmware_node_id, &next_manifest, &capabilities);
+    if (manifest_err != ESP_OK) {
+        ESP_LOGE(TAG, "No se pudo persistir la cadencia del comando junto al manifiesto (%s)",
+                 esp_err_to_name(manifest_err));
+        return manifest_err;
+    }
     tecla_node_command_state_t applied = s_command_state;
     if (!tecla_node_command_mark_applied(&applied, command))
         return ESP_ERR_INVALID_STATE;
     const esp_err_t applied_err = tecla_node_command_state_nvs_save(
         s_firmware_node_id, &applied);
     if (applied_err != ESP_OK) {
-        /* The PENDING snapshot permits an authorized retry after reboot. */
+// La copia PENDING permite reintentar la orden tras reiniciar.
         ESP_LOGE(TAG, "Configuración guardada, pero no se confirmó command_id en NVS (%s)",
                  esp_err_to_name(applied_err));
         return applied_err;
     }
     s_command_state = applied;
+    s_manifest_config = next_manifest;
     *runtime_configuration = next_runtime;
     return send_command_ack(command, s_command_state.applied_revision,
                             TECLA_WIRE_V3_COMMAND_ACK_APPLIED, 0U);
@@ -515,8 +660,7 @@ static tecla_node_manifest_status_t aplicar_config_manifest(
     const tecla_node_manifest_status_t apply_status =
         tecla_node_manifest_apply_runtime(incoming, &capabilities, &next_runtime);
     if (apply_status != TECLA_NODE_MANIFEST_OK) return apply_status;
-    /* The gateway may repeat MANIFEST_CONFIG after a lost radio ACK. Do not
-     * rewrite flash when the already validated snapshot is semantically equal. */
+// Un manifiesto repetido no reescribe la memoria si la configuración no cambió.
     if (!s_manifest_applied ||
         !tecla_node_manifest_config_equal(&s_manifest_config, incoming)) {
         const esp_err_t saved = tecla_node_manifest_nvs_save(
@@ -531,12 +675,16 @@ static tecla_node_manifest_status_t aplicar_config_manifest(
 
 esp_err_t tecla_node_wire_v3_radio_rendezvous(
     tecla_configuracion_nodo_t *configuration,
+    const tecla_battery_reading_t *battery,
     bool *sample_requested,
-    uint32_t *wake_seq_out)
+    uint32_t *wake_seq_out,
+    uint32_t *next_wake_interval_seconds_out)
 {
-    if (!s_radio_ready || configuration == NULL || sample_requested == NULL ||
-        wake_seq_out == NULL) return ESP_ERR_INVALID_ARG;
+    if (!s_radio_ready || configuration == NULL || battery == NULL ||
+        sample_requested == NULL || wake_seq_out == NULL ||
+        next_wake_interval_seconds_out == NULL) return ESP_ERR_INVALID_ARG;
     *sample_requested = false;
+    *next_wake_interval_seconds_out = 0U;
 
     bool command_state_found = false;
     const esp_err_t command_state_err = tecla_node_command_state_nvs_load(
@@ -569,8 +717,7 @@ esp_err_t tecla_node_wire_v3_radio_rendezvous(
                  esp_err_to_name(manifest_load));
     }
     if (s_management_seq >= UINT32_MAX - 2U) {
-        /* Rotate the radio session before sequence wrap; do not reuse a seq in
-         * the same boot namespace. */
+// Renueva la sesión antes de que la secuencia llegue a su límite.
         generate_boot_id(s_boot_id);
         s_management_seq = 0U;
     }
@@ -582,6 +729,13 @@ esp_err_t tecla_node_wire_v3_radio_rendezvous(
         ESP_LOGW(TAG, "No se pudo anunciar capacidades compiladas (%s)",
                  esp_err_to_name(capabilities_err));
     }
+    tecla_node_channel_scan_t channel_scan;
+    if (!tecla_node_channel_scan_init(&channel_scan, s_current_channel,
+            NODE_V3_SCAN_FIRST_CHANNEL, NODE_V3_SCAN_LAST_CHANNEL))
+        return ESP_ERR_INVALID_ARG;
+    const uint8_t scan_origin_channel = s_current_channel;
+    uint8_t ignored_initial_channel = 0U;
+    (void)tecla_node_channel_scan_next(&channel_scan, &ignored_initial_channel);
     uint8_t heartbeat_frame[TECLA_WIRE_V3_MAX_FRAME_SIZE];
     size_t heartbeat_len = 0U;
     esp_err_t err = ESP_OK;
@@ -593,7 +747,41 @@ esp_err_t tecla_node_wire_v3_radio_rendezvous(
         const int64_t now_us = esp_timer_get_time();
         if (now_us >= deadline_us) return ESP_ERR_TIMEOUT;
         if (!heartbeat_sent || now_us >= next_retry_us) {
-            err = send_wake_heartbeat(configuration, wake_seq,
+            if (heartbeat_sent) {
+                uint8_t candidate_channel = 0U;
+                if (!tecla_node_channel_scan_next(&channel_scan,
+                        &candidate_channel)) {
+// Repite la búsqueda mientras siga abierta la ventana de gestión.
+                    if (tecla_node_channel_scan_init(&channel_scan,
+                            scan_origin_channel, NODE_V3_SCAN_FIRST_CHANNEL,
+                            NODE_V3_SCAN_LAST_CHANNEL)) {
+                        (void)tecla_node_channel_scan_next(&channel_scan,
+                            &ignored_initial_channel);
+                        (void)tecla_node_channel_scan_next(&channel_scan,
+                            &candidate_channel);
+                    }
+                }
+                if (channel_is_valid(candidate_channel) &&
+                    candidate_channel != s_current_channel) {
+                    (void)xQueueReset(s_rx_queue);
+                    const esp_err_t channel_err = esp_wifi_set_channel(
+                        candidate_channel, WIFI_SECOND_CHAN_NONE);
+                    if (channel_err == ESP_OK) {
+                        s_current_channel = candidate_channel;
+                        ESP_LOGI(TAG, "Sin respuesta en el canal anterior; probando canal %u",
+                            (unsigned)s_current_channel);
+                        const esp_err_t capability_err = send_capabilities(wake_seq);
+                        if (capability_err != ESP_OK)
+                            ESP_LOGD(TAG, "CAPABILITIES no respondió en canal %u (%s)",
+                                (unsigned)s_current_channel,
+                                esp_err_to_name(capability_err));
+                    } else {
+                        ESP_LOGD(TAG, "Canal %u no permitido en esta región (%s); se continúa la búsqueda",
+                            (unsigned)candidate_channel, esp_err_to_name(channel_err));
+                    }
+                }
+            }
+            err = send_wake_heartbeat(configuration, wake_seq, battery,
                                       heartbeat_frame, &heartbeat_len);
             if (err != ESP_OK) return err;
             err = send_frame_and_wait(s_gateway_mac, heartbeat_frame, heartbeat_len);
@@ -621,8 +809,10 @@ esp_err_t tecla_node_wire_v3_radio_rendezvous(
             memcmp(incoming_header.boot_id, s_boot_id, sizeof(s_boot_id)) != 0)
             continue;
         if (incoming_header.type == TECLA_WIRE_V3_COMMAND_CONFIG) {
-            if (incoming_header.seq == 0U || incoming_header.seq == UINT32_MAX)
+            if (incoming_header.seq != wake_seq || incoming_header.seq == 0U ||
+                incoming_header.seq == UINT32_MAX)
                 continue;
+            remember_current_channel();
             const esp_err_t command_err = process_command_config(
                 &incoming_message.command_config, configuration);
             if (command_err != ESP_OK)
@@ -631,6 +821,8 @@ esp_err_t tecla_node_wire_v3_radio_rendezvous(
             continue;
         }
         if (incoming_header.seq != wake_seq) continue;
+// Guarda solo respuestas de este despertar; ignora tramas antiguas.
+        remember_current_channel();
         if (incoming_header.type == TECLA_WIRE_V3_MANIFEST_CONFIG) {
             const tecla_node_manifest_status_t apply_status = aplicar_config_manifest(
                 &incoming_message.manifest_config, configuration);
@@ -650,9 +842,11 @@ esp_err_t tecla_node_wire_v3_radio_rendezvous(
         if (incoming_header.type != TECLA_WIRE_V3_MANAGEMENT_RESPONSE)
             continue;
         response = incoming_message.management_response;
+        *next_wake_interval_seconds_out = response.next_wake_interval_s;
 
         const bool node_can_sample = s_manifest_applied &&
-            configuration->estado_operativo == TECLA_NODO_OPERATIVO &&
+            (configuration->estado_operativo == TECLA_NODO_OPERATIVO ||
+             configuration->estado_operativo == TECLA_NODO_EN_MANTENIMIENTO) &&
             configuration->mascara_sensores_habilitados != 0U;
         const bool accepted = response.action == TECLA_WIRE_V3_SAMPLE_SKIP || node_can_sample;
         const uint8_t ack_stage = accepted
@@ -695,7 +889,7 @@ uint32_t tecla_node_wire_v3_radio_management_poll_interval_s(
         return s_manifest_config.management_poll_interval_s;
     }
     return fallback_seconds >= 60U && fallback_seconds <= 86400U
-        ? fallback_seconds : 600U;
+        ? fallback_seconds : TECLA_NODE_GATEWAY_WAKE_INITIAL_SECONDS;
 }
 
 static bool map_reading(uint8_t local_sensor_id, uint8_t local_measurement,
@@ -703,29 +897,48 @@ static bool map_reading(uint8_t local_sensor_id, uint8_t local_measurement,
 {
     if (local_sensor_id == TECLA_ID_SENSOR_DHT22 &&
         local_measurement == TECLA_TIPO_VALOR_TEMPERATURA) {
-        *slot_code = 0x01U; *measurement_code = 1U; return true;
+        *slot_code = TECLA_WIRE_V3_SLOT_DHT22_1; *measurement_code = 1U; return true;
     }
     if (local_sensor_id == TECLA_ID_SENSOR_DHT22 &&
         local_measurement == TECLA_TIPO_VALOR_HUMEDAD) {
-        *slot_code = 0x01U; *measurement_code = 2U; return true;
+        *slot_code = TECLA_WIRE_V3_SLOT_DHT22_1; *measurement_code = 2U; return true;
     }
     if (local_sensor_id == TECLA_ID_SENSOR_LUZ &&
         local_measurement == TECLA_TIPO_VALOR_LUZ) {
-        *slot_code = 0x02U; *measurement_code = 7U; return true;
+        *slot_code = TECLA_WIRE_V3_SLOT_VEML7700_1; *measurement_code = 7U; return true;
+    }
+    if (local_measurement == TECLA_TIPO_VALOR_HUMEDAD_SUELO &&
+        local_sensor_id >= TECLA_ID_SENSOR_SEN0193_1 &&
+        local_sensor_id <= TECLA_ID_SENSOR_SEN0193_4) {
+        *slot_code = (uint8_t)(TECLA_WIRE_V3_SLOT_SEN0193_A0 +
+            (local_sensor_id - TECLA_ID_SENSOR_SEN0193_1));
+        *measurement_code = TECLA_WIRE_V3_MEASUREMENT_SOIL_MOISTURE_PERCENT;
+        return true;
+    }
+    if (local_measurement == TECLA_TIPO_VALOR_DIAGNOSTICO_MILLIVOLTS &&
+        local_sensor_id >= TECLA_ID_SENSOR_SEN0193_1 &&
+        local_sensor_id <= TECLA_ID_SENSOR_SEN0193_4) {
+        *slot_code = (uint8_t)(TECLA_WIRE_V3_SLOT_SEN0193_A0 +
+            (local_sensor_id - TECLA_ID_SENSOR_SEN0193_1));
+        *measurement_code = TECLA_WIRE_V3_MEASUREMENT_DIAGNOSTIC_MILLIVOLTS;
+        return true;
     }
     return false;
 }
 
 static esp_err_t encode_sample(const tecla_configuracion_nodo_t *configuration,
                                const tecla_resultado_sensores_t *sample,
+                               const tecla_battery_reading_t *battery,
                                uint8_t *frame, size_t frame_capacity,
                                size_t *frame_len, uint32_t seq)
 {
-    if (configuration == NULL || sample == NULL || frame == NULL ||
-        frame_len == NULL || sample->cantidad > TECLA_MAX_LECTURAS) {
+    if (configuration == NULL || sample == NULL || battery == NULL ||
+        frame == NULL || frame_len == NULL ||
+        sample->cantidad > TECLA_MAX_LECTURAS) {
         return ESP_ERR_INVALID_ARG;
     }
-    if (configuration->estado_operativo != TECLA_NODO_OPERATIVO ||
+    if ((configuration->estado_operativo != TECLA_NODO_OPERATIVO &&
+         configuration->estado_operativo != TECLA_NODO_EN_MANTENIMIENTO) ||
         configuration->mascara_sensores_habilitados == 0U) {
         return ESP_ERR_INVALID_STATE;
     }
@@ -743,7 +956,7 @@ static esp_err_t encode_sample(const tecla_configuracion_nodo_t *configuration,
     telemetry->sample_interval_s = configuration->intervalo_lectura_s;
     telemetry->sample_uptime_ms = (uint64_t)esp_timer_get_time() / 1000U;
     telemetry->time_quality = 0U;
-    telemetry->battery_percent = UINT8_MAX;
+    telemetry->battery_percent = battery->percent_estimate;
     if (!s_manifest_applied) return ESP_ERR_INVALID_STATE;
     memcpy(telemetry->manifest_revision, s_manifest_config.manifest_revision, 32U);
     memcpy(telemetry->assignment_revision,
@@ -802,19 +1015,23 @@ static bool wait_for_application_ack(uint32_t seq, uint8_t boot_id[16])
 esp_err_t tecla_node_wire_v3_radio_send_sample(
     const tecla_configuracion_nodo_t *configuration,
     const tecla_resultado_sensores_t *sample,
-    uint32_t wake_seq)
+    uint32_t wake_seq,
+    const tecla_battery_reading_t *battery)
 {
     if (!s_radio_ready || !s_manifest_applied || wake_seq == 0U || wake_seq == UINT32_MAX)
         return ESP_ERR_INVALID_STATE;
     const uint32_t seq = wake_seq;
     uint8_t frame[TECLA_WIRE_V3_MAX_FRAME_SIZE];
     size_t frame_len = 0U;
-    esp_err_t err = encode_sample(configuration, sample, frame, sizeof(frame),
+    esp_err_t err = encode_sample(configuration, sample, battery, frame, sizeof(frame),
                                   &frame_len, seq);
     if (err != ESP_OK) return err;
 
     tecla_ciclo_contexto_t cycle;
-    if (!tecla_ciclo_iniciar(&cycle, TECLA_CICLO_MODO_OPERATIVO))
+    const tecla_ciclo_modo_t cycle_mode =
+        configuration->estado_operativo == TECLA_NODO_EN_MANTENIMIENTO
+            ? TECLA_CICLO_MODO_MANTENIMIENTO : TECLA_CICLO_MODO_OPERATIVO;
+    if (!tecla_ciclo_iniciar(&cycle, cycle_mode))
         return ESP_ERR_INVALID_STATE;
     tecla_ciclo_entrada_t input = {.evento = TECLA_CICLO_EVENT_WAKE};
     tecla_ciclo_salida_t output = tecla_ciclo_procesar(&cycle, &input,

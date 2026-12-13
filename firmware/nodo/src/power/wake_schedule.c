@@ -3,11 +3,11 @@
 #include <stddef.h>
 
 #include "battery_policy.h"
+#include "battery_cadence.h"
 
 static bool sample_interval_valid(uint32_t seconds)
 {
-    return seconds == 600U || seconds == 1200U || seconds == 2400U ||
-        seconds == 3600U;
+    return seconds >= 30U && seconds <= 65535U;
 }
 
 tecla_node_wake_schedule_status_t tecla_node_wake_schedule_compute(
@@ -26,24 +26,16 @@ tecla_node_wake_schedule_status_t tecla_node_wake_schedule_compute(
         management_poll_interval_seconds > 86400U)
         return TECLA_NODE_WAKE_SCHEDULE_INVALID_MANAGEMENT_INTERVAL;
 
-    uint32_t sample_interval = configured_sample_interval_seconds;
-    if (node_operational && battery_percent_valid) {
-        const tecla_battery_interval_decision_t decision =
-            tecla_battery_interval_for_percent(true, battery_percent,
-                                                &sample_interval);
-        if (decision != TECLA_BATTERY_INTERVAL_SELECTED)
-            return TECLA_NODE_WAKE_SCHEDULE_INVALID_BATTERY_PERCENT;
-        schedule_out->battery_interval_used = true;
-    }
-
-    schedule_out->sample_interval_seconds = sample_interval;
-    if (!node_operational) {
-        schedule_out->next_wake_interval_seconds =
-            management_poll_interval_seconds;
-    } else {
-        schedule_out->next_wake_interval_seconds =
-            sample_interval < management_poll_interval_seconds
-                ? sample_interval : management_poll_interval_seconds;
-    }
+    tecla_battery_cadence_plan_t plan = {0};
+    if (!tecla_battery_cadence_plan(node_operational,
+            configured_sample_interval_seconds,
+            management_poll_interval_seconds, battery_percent_valid,
+            battery_percent, &plan))
+        return battery_percent_valid
+            ? TECLA_NODE_WAKE_SCHEDULE_INVALID_BATTERY_PERCENT
+            : TECLA_NODE_WAKE_SCHEDULE_INVALID_ARGUMENT;
+    schedule_out->sample_interval_seconds = plan.sample_interval_seconds;
+    schedule_out->next_wake_interval_seconds = plan.next_wake_interval_seconds;
+    schedule_out->battery_interval_used = plan.battery_interval_used;
     return TECLA_NODE_WAKE_SCHEDULE_OK;
 }

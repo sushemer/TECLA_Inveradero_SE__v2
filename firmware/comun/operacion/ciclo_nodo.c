@@ -83,7 +83,8 @@ tecla_ciclo_salida_t tecla_ciclo_procesar(tecla_ciclo_contexto_t *contexto, cons
             return salida(contexto, TECLA_CICLO_ACCION_NONE, false);
         }
         if (entrada->evento != TECLA_CICLO_EVENT_MANAGEMENT_DONE) break;
-        if (contexto->modo == TECLA_CICLO_MODO_OPERATIVO &&
+        if ((contexto->modo == TECLA_CICLO_MODO_OPERATIVO ||
+             contexto->modo == TECLA_CICLO_MODO_MANTENIMIENTO) &&
             entrada->muestreo_debido) {
             contexto->estado = TECLA_CICLO_MEASURE;
             return salida(contexto, TECLA_CICLO_ACCION_READ_SENSORS, false);

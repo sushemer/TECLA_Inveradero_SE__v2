@@ -1,36 +1,57 @@
-# Firmware de prueba de nodos 2 y 4
+# Firmware de nodos
 
-Perfiles del proyecto (desde esta carpeta):
+Seleccione la placa (`esp32c3` o `esp32`) y use una carpeta de compilación distinta por configuración. Abra `idf.py menuconfig` desde el proyecto del nodo.
+
+En “Sensores conectados y pines” active cada sensor y ajuste sus pines. El nodo muestra mV del ADS1115 en el monitor local, pero solo transmite al gateway un porcentaje estimado del SEN0193 cuando la calibración y validación eléctrica de ese canal están completas. El gateway no recibe mV como humedad.
+
+En “Comunicación con el gateway” configure la MAC STA real del C5 y active ESP-NOW en ambos equipos. En “Medición del divisor de batería” ajuste ADC y resistencias según el cableado. El nodo promedia conversiones ADC en cada despertar y envía el voltaje medido en su HEARTBEAT; si queda fuera del rango esperado, conserva los mV y marca el porcentaje como desconocido. El gateway decide la cadencia y la envía en cada respuesta válida. El nodo guarda esa orden en NVS. Valores iniciales C3: DHT22 GPIO4, I²C GPIO5/6 y VEML7700 `0x10`; compruébelos contra el cableado. El porcentaje depende de la batería y su calibración.
+
+`TECLA_NODO_ID` solo queda para compatibilidad de tramas antiguas. No es el ID SQL, MAC ni `firmware_node_id`. La identidad técnica se guarda aparte en NVS mediante la consola serial opcional.
+
+## Prueba local de sensores por USB
+
+Para una prueba sin gateway, active `CONFIG_TECLA_NODE_IDENTITY_CONSOLE=y` y deje `CONFIG_TECLA_NODE_ESPNOW_ENABLE=n`. El sueño temporizado queda deshabilitado automáticamente al apagar la radio o activar la consola. Abra la consola serie configurada por ESP-IDF (configuración de proyecto: UART0/115200) y ejecute `identity provision <firmware_node_id_positivo>`. Después reinicie la placa: el programa leerá una vez los sensores seleccionados, mostrará resultados por UART y terminará. Este ID es técnico, no el ID SQL; use el definitivo si ya fue asignado. Si se provisionó un ID temporal, cambiarlo requiere `identity reprovision <nuevo_id>` y después `identity confirm-reprovision <nuevo_id>`.
+
+La consola de provisioning existe, pero no se ejercitó en la prueba física reciente. La lectura ADS1115/SEN0193 sí se compiló y probó parcialmente en el nodo 4; consulte el resultado antes de reutilizar esa configuración. No extienda ese resultado a DHT22, VEML7700, batería ni a otras placas.
+
+Hay una configuración de referencia para la prueba local del nodo 2 en `config/nodo2-c3-local.defaults`. Para prepararla en un directorio aislado (sin compilar todavía):
 
 ```powershell
-idf.py -B build-nodo2 set-target esp32c3 build
-idf.py -B build-nodo4 -D "SDKCONFIG=sdkconfig.node4" -D "IDF_TARGET=esp32" -D "TECLA_NODO_ID=4" build
+$buildDir = "$env:USERPROFILE\Documents\CodexBuilds\Invernadero\nodo2-c3-local"
+idf.py -B $buildDir -D "SDKCONFIG_DEFAULTS=config/nodo2-c3-local.defaults" set-target esp32c3
+idf.py -B $buildDir menuconfig
 ```
 
-El Nodo 2 usa ESP32-C3, DHT22 y VEML7700. El Nodo 4 usa ESP32-WROOM, cuatro SEN0193 y ADS1115. El perfil 4 solo declara los SEN0193; el lector activo aún no tiene driver ADS1115 y no informa humedad de suelo.
+En menuconfig confirme los sensores/GPIO y la opción de consola UART. La configuración activa del nodo no cambia hasta que se use ese directorio de build.
 
-`TECLA_SENSOR_PROFILE` selecciona las capacidades del binario; no es el ID SQL,
-la MAC ni la identidad técnica. `firmware_node_id` se provisiona por consola
-física y se guarda aparte en NVS. Mantenga un solo árbol de fuentes: cada nodo se
-prepara con el perfil de sensores que realmente tiene instalado, sin crear una
-copia completa del proyecto por combinación.
+Perfil provisional actual del ADS/SEN0193 del Nodo 4: A0–A3 comparten la referencia de humedad de A0 (seco 2596 mV, mojado 925 mV), con los cuatro pull-down de 47 kΩ y la validación de presencia habilitados en configuración. Los cuatro pares siguen siendo editables individualmente desde menuconfig; compartir los valores ahora no impide calibrarlos por separado después. La configuración supone que hay físicamente una resistencia de 47 kΩ entre cada AIN y GND común; el firmware no puede comprobarlo. El usuario informó que actualmente no están instaladas, por lo que los estados de conexión no quedan validados físicamente hasta montarlas. La referencia 2596/925 mV es una referencia experimental común, no una calibración metrológica independiente de cada sonda.
+
+```powershell
+$buildDir = "$env:USERPROFILE\Documents\CodexBuilds\Invernadero\nodo4-wroom-sen0193"
+idf.py -B $buildDir -D "SDKCONFIG=$buildDir\sdkconfig" -D "SDKCONFIG_DEFAULTS=config/nodo4-wroom-sen0193.defaults" set-target esp32
+idf.py -B $buildDir -D "SDKCONFIG=$buildDir\sdkconfig" menuconfig
+```
+
+### Registro de la comprobación del 8-dic-2026
+
+La página local del gateway mostró al Nodo 4 en ciclos de 30 s, con A0 y A3 como porcentajes bajos en estado Funcionando, A1 como Desconectado y A2 como Lectura inválida. Es evidencia de la interfaz del gateway, no calibración metrológica. En la API central el heartbeat más reciente sí actualizó batería a 100 % (17:22:58Z), pero las últimas lecturas guardadas seguían siendo A0=0 % a las 00:32:15Z y A3=0.229753 % a las 01:19:17Z; no apareció lectura para los sensores SQL 6/7 en la consulta de los últimos 100 registros. Falta comprobar que ciclos ambientales nuevos lleguen a la API y resolver por qué A2 queda inválido. Consulte la [política de medición](src/sensors/MEASUREMENT_POLICY.md); no interprete “Funcionando” como validación de exactitud.
 
 ## Preparación de radio
 
-Copie `src/configuracion/node_config.example.h` a `src/configuracion/node_config.local.h` y ponga la MAC STA del gateway en `TECLA_GATEWAY_STA_MAC`. El canal debe coincidir entre gateway y nodos. No compile para flashear hasta poner la MAC real del gateway.
+Para la ruta activa no hace falta editar un header local: introduzca la MAC en **Configuración y comunicación del nodo TECLA > Comunicación con el gateway > MAC Wi-Fi STA del gateway** dentro de `menuconfig`. Esa es la MAC impresa por UART al iniciar el gateway; no use la MAC del router ni la del SoftAP. El país del gateway y el nodo debe coincidir. El canal inicial se usa si NVS no tiene uno aprendido; tras una respuesta válida, el nodo lo guarda y lo busca dentro del rango permitido si el gateway deja de responder. `node_config.local.h` queda para compatibilidad con la variante de escritorio heredada, no es el sitio recomendado para configurar el nodo actual.
 
 El nodo anuncia capacidades/heartbeat cuando despierta; no puede recibir una
 consulta del gateway mientras duerme. El gateway consulta el manifiesto de la API,
 envía `MANIFEST_CONFIG` si los hashes no coinciden, y espera la confirmación y un
 heartbeat actualizado antes de pedir medición. La configuración aplicada se
 guarda en un blob NVS versionado con CRC. Sin manifiesto válido o con una ranura
-que no corresponda al perfil compilado, el nodo no mide ni reporta como si esa
+que no corresponda a las capacidades compiladas, el nodo no mide ni reporta como si esa
 configuración estuviera aplicada.
 
 Gateway y nodo consultan su MAC STA con `esp_wifi_get_mac(WIFI_IF_STA, ...)` y la imprimen por UART cuando la ruta v3 inicia correctamente. Para el nodo esto ocurre después de iniciar radio v3. Registre las MAC reales al provisionar las asignaciones; no use direcciones inventadas ni trate la MAC como autenticación criptográfica.
 
-La opción `CONFIG_TECLA_NODE_WIRE_V3_RADIO` incluye recepción de `COMMAND_CONFIG`: el nodo valida modo, intervalos, slots y hashes contra el manifiesto aplicado, persiste el estado de la orden y responde `APPLIED` solo después de guardar la configuración/revisión. Tras reiniciar, una orden pendiente espera un despacho nuevo autorizado por el servidor; el nodo no tiene reloj UTC para evaluar vencimiento por sí mismo. El gateway ya incluye el consumidor HTTP status/lease/dispatch, FIFO NVS, envío por radio y reporte de ACK en código v3. Ambos caminos son optativos, desactivados por defecto y aún no se validan en ESP-IDF/hardware de extremo a extremo. Pruebas host del estado: `src/configuracion/command_config_state.*`, `src/storage/command_config_nvs.*` y `tests/command_config_state_test.c`.
+La opción `CONFIG_TECLA_NODE_ESPNOW_ENABLE` incluye recepción de `COMMAND_CONFIG`: el nodo valida modo, intervalos, slots y hashes contra el manifiesto aplicado, persiste el estado de la orden y responde `APPLIED` solo después de guardar la configuración/revisión. Tras reiniciar, una orden pendiente espera un despacho nuevo autorizado por el servidor; el nodo no tiene reloj UTC para evaluar vencimiento por sí mismo. El gateway ya incluye el consumidor HTTP status/lease/dispatch, FIFO NVS, envío por radio y reporte de ACK en código v3. Ambos caminos son optativos, desactivados por defecto y aún no se validan en ESP-IDF/hardware de extremo a extremo. Pruebas host del estado: `src/configuracion/command_config_state.*`, `src/storage/command_config_nvs.*` y `tests/command_config_state_test.c`.
 
-El lector activo aún no lee el ADS1115. Si se integra más adelante, los voltajes se reportarán inicialmente en mV sin calibrar, nunca como porcentaje de humedad sin driver y calibración. Esta compilación no valida físicamente los sensores ni el alcance de radio.
+La ruta activa lee el ADS1115, descarta la primera conversión al cambiar de canal y filtra varias muestras. Los mV se quedan en el registro local del nodo; no se envían al gateway como humedad. El gateway recibe solo el porcentaje estimado que el nodo acepta tras validar calibración y señal del canal. Antes de conectar una sonda, compruebe que su salida analógica no exceda la alimentación del ADS1115. El porcentaje requiere calibración por sonda y no equivale a humedad volumétrica. Esta documentación no valida físicamente el cableado ni la exactitud de otros canales.
 
-Con `CONFIG_TECLA_NODE_WIRE_V3_RADIO` y `CONFIG_TECLA_NODE_TIMER_DEEP_SLEEP` habilitados, el ciclo programa el siguiente despertar y entra en sueño profundo temporizado. La frecuencia de batería 10/20/40/60 min no se aplica porque no existe lectura porcentual calibrada; se usa porcentaje como no disponible. La MAC/canal del gateway sigue en configuración local del nodo; no hay selección dinámica segura ni CCMP configurado. Sin v3, el firmware hace una lectura local y retorna sin radio ni sueño de ciclo.
+Con radio y sueño habilitados, el nodo manda el promedio de voltaje ADC en cada HEARTBEAT. El porcentaje solo se incluye cuando el voltaje está en rango; de lo contrario el gateway usa la cadencia del manifiesto. La regla de batería vive en el gateway. El nodo usa CONFIG_TECLA_NODE_GATEWAY_WAKE_INITIAL_SECONDS (600 s / 10 min por defecto) antes de recibir su primera respuesta válida; una cadencia válida del gateway lo reemplaza y se conserva en NVS asociada al firmware_node_id. R1 220 kΩ, R2 100 kΩ y rango 2500–3650 mV son valores iniciales no calibrados. El pin ADC depende de la placa y del cableado. El nodo guarda en NVS el canal de una respuesta válida y recorre el rango regional si deja de recibir respuesta. CCMP no está configurado. Sin radio, solo lee sensores localmente y retorna.

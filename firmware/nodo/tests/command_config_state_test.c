@@ -62,6 +62,11 @@ static void test_new_pending_applied_and_duplicate(void)
     /* API starts desired revision at 1, so the first emitted command may
      * legitimately target revision 2 while the node has applied revision 0. */
     tecla_wire_v3_command_config_t first = command(0U, 2U, 1U);
+    first.sample_interval_s = 1800U;
+    tecla_configuracion_nodo_t runtime = {0};
+    assert(tecla_node_command_apply_runtime(&first, &current_manifest,
+        &compiled, &runtime));
+    assert(runtime.intervalo_lectura_s == 1800U);
     uint8_t reason = 255U;
     assert(tecla_node_command_decide(&first, &current_manifest, &compiled,
         &state, &reason) == TECLA_NODE_COMMAND_NEW && reason == 0U);
@@ -144,7 +149,7 @@ static void test_revision_manifest_and_identity_conflicts(void)
     conflicting.sample_interval_s = 2400U;
     assert(tecla_node_command_decide(&conflicting, &current_manifest, &compiled,
         &state, &reason) == TECLA_NODE_COMMAND_REJECT);
-    assert(reason == TECLA_NODE_COMMAND_REASON_MANIFEST_MISMATCH);
+    assert(reason == TECLA_NODE_COMMAND_REASON_INVALID_STATE);
     assert(tecla_node_command_mark_applied(&state, &incoming));
     conflicting = incoming;
     conflicting.sample_interval_s = 2400U;
@@ -160,7 +165,7 @@ static void test_rejected_dedup_and_record_integrity(void)
     const tecla_wire_v3_manifest_config_t current_manifest = manifest();
     const tecla_wire_v3_capabilities_t compiled = capabilities();
     tecla_wire_v3_command_config_t incoming = command(0U, 1U, 6U);
-    incoming.sample_interval_s = 2400U;
+    incoming.assignment_revision[0] ^= 0x01U;
     uint8_t reason = 0U;
     assert(tecla_node_command_decide(&incoming, &current_manifest, &compiled,
         &state, &reason) == TECLA_NODE_COMMAND_REJECT);

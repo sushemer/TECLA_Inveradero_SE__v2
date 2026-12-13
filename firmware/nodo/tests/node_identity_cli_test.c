@@ -71,7 +71,7 @@ int tecla_identity_cli_test_run(void)
     assert(run(&state, &store, "provision 0", &id) == TECLA_IDENTITY_CLI_INVALID_ID);
     assert(!mock.present && mock.writes == 0U);
     assert(run(&state, &store, "provision 4294967295", &id) == TECLA_IDENTITY_CLI_OK);
-    assert(mock.writes == 1U);
+    assert(mock.writes == 1U && id == UINT32_MAX);
     assert(tecla_node_identity_load(&store, &id) == TECLA_IDENTITY_OK && id == UINT32_MAX);
     assert(run(&state, &store, "provision 4294967295", &id) ==
            TECLA_IDENTITY_CLI_ALREADY_PROVISIONED);

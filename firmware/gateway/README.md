@@ -1,41 +1,52 @@
 # Firmware del gateway
 
-El gateway es un proyecto ESP-IDF independiente. Su ruta legacy v2 recibe
-telemetría de los nodos 2 y 4 por ESP-NOW, valida el perfil y la MAC
-configurada, encola hasta ocho tramas y usa `POST /api/lecturas`. La ruta v3
-opcional usa asignaciones del manifiesto y una FIFO separada de hasta 64 frames;
-ambas rutas siguen pendientes de validación con placa y ESP-IDF.
+El gateway recibe datos por ESP-NOW, los muestra en una página local y puede comunicarse con la API. La opción actual está desactivada en la configuración predeterminada. El 7 de diciembre se observó recepción física parcial de tramas del nodo 4; la prueba no confirmó manifiesto válido ni envío a la API. Consulte el resultado registrado en Pruebas/Resultados.
+
+## Estructura del proyecto
+
+- `CMakeLists.txt`: entrada del proyecto ESP-IDF.
+- `src/CMakeLists.txt`: lista explícita de fuentes que forman el firmware.
+- `src/aplicacion/`: coordinación de arranque y tareas.
+- `src/radio/`, `src/telemetria/`, `src/registro/` y `src/cola/`: recepción/envío, traducción, asignaciones y órdenes.
+- `src/red/`: Wi-Fi, cliente API y página local.
+- `src/diagnosticos/`: RSSI, promedios, caché local e indicador LED.
+- `src/Kconfig.projbuild`: opciones de configuración de este proyecto.
+- `src/configuracion/configuracion_gateway.ejemplo.h`: plantilla pública sin secretos.
+- [Pruebas de la pasarela](../../Pruebas/Pasarela/README.md): pruebas en PC, separadas del build ESP-IDF.
+
+El archivo local vigente para secretos es `src/configuracion/gateway_config.local.h`; `src/configuracion/gateway_config.h` es un archivo local anterior que el firmware no incluye. Ambos quedan fuera del repositorio para evitar publicar credenciales por accidente.
 
 ## Configuración
 
-Copie `src/config/gateway_config.example.h` como
-`src/config/gateway_config.local.h` y complete SSID, contraseña, canal y MAC
-STA de los nodos legacy. Configure `TECLA_GATEWAY_API_BASE_URL` con `idf.py menuconfig`
-en la sección **TECLA gateway**, o defínala en el header local. Déjela vacía
-para iniciar el AP local y ESP-NOW sin conexión STA ni POST central. Para esta configuración inicial, router,
-gateway y nodos deben usar el mismo canal Wi-Fi de 2.4 GHz (la plantilla usa
-el canal configurado). El firmware consulta e imprime la MAC STA del gateway por UART. La MAC de cada nodo debe obtenerse por serial/etiqueta y comprobarse contra la placa. Una MAC no es autenticación criptográfica.
+Desde `firmware/gateway`, ejecute `idf.py menuconfig`:
 
-La base es la raíz del API, por ejemplo `https://servidor.example/api` (sin
-usuario, contraseña, query ni fragmento). La ruta legacy concatena `/lecturas`
-y publica en `/api/lecturas`. El receptor v3 experimental puede sincronizar
-asignaciones con `GET /api/gateway/v1/manifest` cada 60 s: configure
-`TECLA_GATEWAY_SQL_ID` y `TECLA_GATEWAY_API_KEY` en el header local (el secreto
-nunca debe quedar en Git) y habilite `CONFIG_TECLA_GATEWAY_WIRE_V3_RADIO`.
-El gateway comprueba `gateway_id`, hashes, `firmware_node_id` y MAC; registra
-la lista ID/MAC en NVS y reemplaza la allowlist radio. Si no hay red usa el
-último snapshot válido. Un snapshot corrupto no se borra ni se adopta; la
-allowlist v3 arranca vacía y puede recuperarse al obtener un manifiesto válido.
-No hay URL/IP central compilada por defecto. HTTPS y la validación del
-certificado requieren configuración/validación ESP-IDF antes de uso de campo.
+- **Wi-Fi y canales:** país, canal inicial si el router no está conectado y tiempos de reintento.
+- **Punto de acceso local (SoftAP):** nombre de la red del gateway y máximo de equipos conectados.
+- **Servidor central:** ID numérico del gateway y dirección base del API.
+- **Comunicación con nodos:** activar ESP-NOW. El intervalo se asigna por nodo en el manifiesto (30–65535 segundos).
+- **Cadencia por batería de los nodos:** configurar cortes e intervalos por nivel de batería.
+- **Promedios locales de lecturas:** elegir ventana, mínimo para recortar extremos y caducidad.
+- **Indicador RGB:** activado por defecto; brillo inicial 64/255, ajustable entre 8 y 96.
 
-La FIFO de telemetría v2 está en RAM; los datos pendientes se pierden si se reinicia el gateway. El servidor local SoftAP WPA2 sirve `/` y `/api/nodes`, incluso si STA/Internet falta. `/api/nodes` muestra RSSI recibido, que no es estado de salud del nodo ni se envía en el JSON central. Ver `src/network/web_server/README.md` y `src/diagnostics/RSSI_SPEC.md`.
+El C5 usa una tabla `Single factory app (large)` de 1.5 MB, sin OTA. Está definida en `sdkconfig.defaults` porque la aplicación supera 1 MB; conserva las posiciones y el tamaño de NVS.
 
-El endpoint local `/api/averages` existe, pero la ruta v2 actual no alimenta su caché; no representa promedios de las lecturas v2. No reemplaza ni guarda las lecturas originales. Este README se centra en la ruta v2.
+La clave del SoftAP y la del API van en `firmware/gateway/src/configuracion/gateway_config.local.h`, excluido de Git. Si no existe, copie allí `configuracion_gateway.ejemplo.h` y edite `TECLA_GATEWAY_LOCAL_AP_PASSWORD` y `TECLA_GATEWAY_API_KEY`. No ponga claves en `menuconfig` ni en la plantilla.
 
-## Ruta opcional ESP-NOW v3 y telemetría central
+El firmware no lee `.env`; incorpora la clave al binario. Cambiarla requiere recompilar y grabar el gateway.
 
-La opción `CONFIG_TECLA_GATEWAY_WIRE_V3_RADIO` sigue desactivada por defecto.
+El nombre y la contraseña del router se guardan desde la página local, sin recompilar. La dirección del API puede cambiarse ahí; también se guarda en NVS. La página está en `http://192.168.4.1/`. El gateway sigue el canal del router; sin conexión usa el canal de respaldo.
+
+Para enviar al API, configure su URL e ID en `menuconfig`, agregue la clave al archivo local y vincule los nodos en el servidor. Active `CONFIG_TECLA_GATEWAY_ESPNOW_NODES_ENABLE`. Sin un manifiesto o vínculo de prueba, el gateway no tiene nodos autorizados. La ruta heredada envía a `/api/lecturas`; la actual sincroniza asignaciones con `/api/gateway/v1/manifest`.
+
+Las FIFO de telemetría heredada y actual están en RAM; los datos pendientes se pierden si se reinicia el gateway. El servidor local SoftAP WPA2 sirve `/` y `/api/nodes`, incluso si STA/Internet falta. `/api/nodes` muestra RSSI recibido, que no es estado de salud del nodo ni se envía en el JSON central. Ver `src/red/servidor_web/README.md` y `src/diagnosticos/especificacion_rssi.md`.
+
+El endpoint local `/api/averages` se alimenta con lecturas recibidas por la ruta actual; la ruta heredada no alimenta ese agregado. El promedio es volátil, no reemplaza las lecturas originales y se pierde al reiniciar. Este README documenta ambas rutas, con la actual como objetivo para equipos nuevos.
+
+El LED RGB direccionable de la placa puede mostrar arranque, estado Wi‑Fi/API y actividad de radio/HTTP. Su tabla de colores, significado y brillo se documentan en [`src/README.md`](src/README.md#led-rgb-de-estado). El pin de datos está conectado a GPIO27 en esta placa; las LED rojas de alimentación/carga son independientes.
+
+## Ruta actual de radio y telemetría central (identificador interno v3)
+
+La opción `CONFIG_TECLA_GATEWAY_ESPNOW_NODES_ENABLE` sigue desactivada por defecto.
 Al habilitarla, el gateway consulta el manifiesto autenticado cada 60 s, cambia
 la allowlist de ID técnico + MAC y conserva hasta tres mapeos recientes en RAM
 para resolver las tramas que ya estaban en cola. Cuando despierta un nodo, compara
@@ -45,9 +56,12 @@ las ranuras de su perfil, guarda la configuración/hash en NVS y devuelve
 mandar una instrucción de medición. El código de slot y medición
 del frame se traduce a `sensor_id` y `tipo_dato_id` SQL mediante la asignación
 exacta del manifiesto; el nodo no recibe ni transmite IDs SQL. En este candidato
-solo hay mapping para DHT22 (`dht22-1`, `gpio4`) y VEML7700
-(`veml7700-1`, `i2c0:0x10`). SEN0193 queda fuera porque todavía no tiene driver
-ADS1115 y calibración verificados.
+hay mappings para DHT22 (`dht22-1`, `gpio4`), VEML7700
+(`veml7700-1`, `i2c0:0x10`) y las cuatro entradas SEN0193 (`sen0193-1..4`,
+`ads1115:a0..a3`). Los mV de SEN0193 quedan en el log local del nodo. El
+gateway recibe únicamente el porcentaje estimado validado; no convierte mV ni
+decide si la sonda está conectada. Las mediciones que no pasan calibración y
+validación no se envían como humedad.
 
 El consumidor HTTP de v3 publica cada muestra cruda en `POST /api/lecturas` con
 `time_quality: UNSYNCED`, `boot_id`, `seq`, uptime del nodo y ambos hashes del
@@ -62,12 +76,27 @@ otro sensor. Esta cola de 64 tramas es RAM volátil: un reinicio pierde lo que
 estuviera pendiente. El ACK de radio solo confirma la copia local al gateway,
 no el ingreso central.
 
-La media local de v3 se calcula aparte en RAM con las cinco muestras válidas
-más recientes por serie y ventana máxima de cinco horas. No cambia el valor
-crudo enviado a la API y se borra al reiniciar o al cambiar las revisiones de
-mapeo. Los sensores en mantenimiento y las lecturas con salud inválida no se
-envían como productivos; el gateway muestra el último reporte local, pero aún
-no conserva un historial durable local de esos valores.
+La media local de la ruta actual se calcula en RAM desde la primera muestra válida.
+Por defecto conserva cinco muestras recientes por serie y cada una vence tras
+cinco cadencias anunciadas por el nodo. En `menuconfig` se pueden ajustar la
+ventana (3–5), el mínimo para excluir extremos y la caducidad (1–24 cadencias).
+Con menos muestras que el mínimo se promedian todas; al alcanzar el mínimo se
+excluye una mínima y una máxima. La tabla muestra recibidas/usadas/excluidas.
+No cambia el valor crudo enviado a la API y se borra al reiniciar o cambiar el mapeo. Las
+lecturas de diagnóstico de mantenimiento se conservan aparte en una caché RAM
+local, con límite y caducidad; no se promedian ni se envían a la API central.
+Sensores inactivos/retirados y lecturas inválidas no se presentan como datos
+productivos.
+
+La cadencia por batería usa los mismos símbolos Kconfig en gateway y nodos; los
+valores deben coincidir en todos los binarios de la instalación. Por defecto:
+más de 50% → 10 min; más de 25% hasta 50% → 20 min; más de 10% hasta 25% →
+40 min; 10% o menos → 60 min. Los cortes e intervalos se pueden ajustar en
+`menuconfig`; el intervalo efectivo no será menor que el configurado por el
+servidor. La API y el protocolo aceptan intervalos enteros de 30 a 65535 s. Las
+cadencias configuradas por debajo de 600 s se conservan como pruebas explícitas;
+las demás respetan la política de batería. El porcentaje es una
+estimación; ajustar cortes no calibra la medición.
 
 Nodo y gateway esperan el callback de envío ESP-NOW antes de iniciar otra trama.
 El límite de espera es 500 ms; si vence, el siguiente envío queda bloqueado hasta
@@ -82,7 +111,10 @@ requiere configurar URL, ID SQL, secreto local individual y el modo v3. No se
 debe presentar como prueba de radio/API física.
 
 El nodo no descubre el gateway por sí solo: `node_config.local.h` fija la MAC STA
-y el canal del gateway al que enviará sus anuncios. Si se usa más de un gateway,
+del gateway al que enviará sus anuncios. En el protocolo actual conserva en NVS
+el último canal confirmado y, si no recibe respuesta, busca dentro del rango
+regional configurado. Si cambia el país, debe recompilarse el código de país y
+rango permitido en gateway y nodos. Si se usa más de un gateway,
 la selección debe quedar provisionada y asignada explícitamente; la web no puede
 cambiar la MAC ya compilada del nodo. No se habilita selección automática porque
 RSSI o “el primero que contestó” no demuestra asignación ni identidad segura.
@@ -93,21 +125,25 @@ zonas de cultivo; después el operador vincula gateway↔nodo con nodo SQL,
 sin revocar primero la asignación anterior. Los candidatos observados no se
 generan automáticamente por la placa y no vinculan por sí solos.
 
-Límites: la sincronización dinámica ID/MAC, el manifiesto v3, el POST central,
-el sondeo y despacho HTTP de órdenes y la radio v3 no han pasado un build ESP-IDF ni prueba física. El snapshot NVS del
-gateway conserva ID/MAC, no sensores ni el manifiesto completo; después de reiniciar
-sin API no se debe medir con una asignación desconocida. Siguen pendientes heartbeat
-central verificado en servidor, CCMP y una cola durable de lecturas. La ruta v2 conserva su allowlist estática 2/4.
+Límites: se observó recepción de radio del nodo 4 y ACK de copia local al
+gateway, pero no se validaron en esa prueba el manifiesto, los cambios de
+estado, el POST central ni una fila en la web. El transporte HTTP v3 y el
+despacho de órdenes aún necesitan una prueba ESP-IDF/API completa. El snapshot
+NVS conserva el manifiesto compacto validado; después de reiniciar sin API, usa
+esa última copia, que puede estar desactualizada y no autoriza comandos offline.
+Siguen pendientes heartbeat central verificado en servidor, CCMP y una cola
+durable de lecturas. La ruta heredada (identificador interno v2) conserva su
+allowlist estática 2/4.
 
 ## Mapa del código
 
-- src/app/app_main.c coordina el arranque, la recepción y los servicios del gateway.
-- src/radio/gateway_espnow_tx.c contiene el envío serializado y la espera del callback MAC.
-- src/queue/ y src/commands/ contienen la cola durable y el puente de comandos.
-- src/registry/ administra vínculos y la copia válida del manifiesto.
-- src/telemetry/ transforma mensajes de medición y configuración.
-- src/diagnostics/ mantiene RSSI, promedios y lecturas locales en RAM.
-- src/network/web_server/local_server.c atiende rutas y datos locales.
-- src/network/web_server/local_page.c contiene el HTML, CSS y JavaScript del panel local.
+- src/aplicacion/inicio_gateway.c coordina el arranque, la recepción y los servicios del gateway.
+- src/radio/envio_espnow_gateway.c contiene el envío serializado y la espera del callback MAC.
+- src/cola/ y src/comandos/ contienen la cola de órdenes y el puente de comandos.
+- src/registro/ administra vínculos y la copia válida del manifiesto.
+- src/telemetria/ transforma mensajes de medición y configuración.
+- src/diagnosticos/ mantiene RSSI, promedios y lecturas locales en RAM.
+- src/red/servidor_web/servidor_local.c atiende rutas y datos locales.
+- src/red/servidor_web/pagina_local.c contiene el HTML, CSS y JavaScript del panel local.
 
-La definición del target está en src/CMakeLists.txt. Antes de mover una fuente, actualice esa lista y compruebe sus includes. La separación de módulos es incremental: app_main.c todavía coordina varias llamadas HTTP y conserva integración que requiere dividirse por etapas.
+La definición del target está en src/CMakeLists.txt. Antes de mover una fuente, actualice esa lista y compruebe sus includes. La separación de módulos es incremental: inicio_gateway.c todavía coordina varias llamadas HTTP y conserva integración que requiere dividirse por etapas.

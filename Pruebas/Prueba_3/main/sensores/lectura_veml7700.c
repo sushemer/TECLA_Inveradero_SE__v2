@@ -22,10 +22,15 @@ esp_err_t lectura_veml7700_obtener(float *lux)
         *lux = (float)cuentas * 0.0576f;
     }
 
+#if defined(CONFIG_PRUEBA_VEML7700_MANTENER_ENCENDIDO) && CONFIG_PRUEBA_VEML7700_MANTENER_ENCENDIDO
+    /* Modo temporal de banco: mantener ALS_CONF.SD=0 entre ciclos. */
+    return resultado;
+#else
     const uint8_t apagar[] = {0x01, 0x00};
     const esp_err_t resultado_apagado = bus_i2c_escribir_registro(
         DIRECCION_VEML7700, 0x00, apagar, sizeof(apagar));
     if (resultado != ESP_OK) return resultado;
     return resultado_apagado;
+#endif
 }
 

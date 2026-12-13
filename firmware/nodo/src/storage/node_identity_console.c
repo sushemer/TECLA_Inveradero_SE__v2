@@ -76,16 +76,23 @@ esp_err_t tecla_node_identity_console_start(void)
 {
     if (identity_console_started) return ESP_ERR_INVALID_STATE;
 
-    const esp_console_dev_uart_config_t uart_config =
-        ESP_CONSOLE_DEV_UART_CONFIG_DEFAULT();
     esp_console_repl_config_t repl_config = ESP_CONSOLE_REPL_CONFIG_DEFAULT();
     repl_config.prompt = "tecla-id> ";
     repl_config.max_cmdline_length = TECLA_IDENTITY_CLI_MAX_LINE;
-    repl_config.max_cmdline_args = 4U;
     repl_config.history_save_path = NULL;
 
-    esp_err_t err = esp_console_new_repl_uart(&uart_config, &repl_config,
-                                               &identity_repl);
+    esp_err_t err;
+#if defined(CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG) && CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG
+    const esp_console_dev_usb_serial_jtag_config_t usb_config =
+        ESP_CONSOLE_DEV_USB_SERIAL_JTAG_CONFIG_DEFAULT();
+    err = esp_console_new_repl_usb_serial_jtag(&usb_config, &repl_config,
+                                                &identity_repl);
+#else
+    const esp_console_dev_uart_config_t uart_config =
+        ESP_CONSOLE_DEV_UART_CONFIG_DEFAULT();
+    err = esp_console_new_repl_uart(&uart_config, &repl_config,
+                                     &identity_repl);
+#endif
     if (err != ESP_OK) return err;
 
     const esp_console_cmd_t command = {
