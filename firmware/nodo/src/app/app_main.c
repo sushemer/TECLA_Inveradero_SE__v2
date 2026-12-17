@@ -34,7 +34,7 @@ static tecla_battery_reading_t s_battery_reading = {
     .valid_adc_samples = 0U,
 };
 #ifndef CONFIG_TECLA_NODE_RETRY_JITTER_MAX_SECONDS
-#define CONFIG_TECLA_NODE_RETRY_JITTER_MAX_SECONDS 10
+#define CONFIG_TECLA_NODE_RETRY_JITTER_MAX_SECONDS 0
 #endif
 static uint32_t s_gateway_directed_wake_seconds =
     TECLA_NODE_GATEWAY_WAKE_INITIAL_SECONDS;

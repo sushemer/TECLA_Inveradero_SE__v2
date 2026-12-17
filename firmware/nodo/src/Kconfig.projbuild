@@ -499,11 +499,12 @@ config TECLA_NODE_RADIO_RETRY_BACKOFF_MS
 config TECLA_NODE_RETRY_JITTER_MAX_SECONDS
 	int "Variación de espera al dormir para separar nodos (s)"
 	range 0 30
-	default 10
+	default 0
 	depends on TECLA_NODE_ESPNOW_ENABLE && TECLA_NODE_TIMER_DEEP_SLEEP
 	help
-	  Añade una variación aleatoria pequeña tras ciclos normales y reintentos,
-	  para reducir la coincidencia repetida de varios nodos al despertar juntos.
+	  Se suma al intervalo pedido por el gateway. El valor predeterminado 0 hace
+	  que el nodo siga exactamente esa cadencia. Auméntelo solo si desea separar
+	  despertares coincidentes de varios nodos.
 
 choice TECLA_NODE_SLEEP_MODE
 	prompt "Modo de ciclo del nodo"
