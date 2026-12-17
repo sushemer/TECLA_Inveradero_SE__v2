@@ -130,6 +130,31 @@ bool tecla_wire_v3_gateway_is_bound(
         binding_matches(gateway, firmware_node_id, source_mac);
 }
 
+bool tecla_wire_v3_gateway_resolve_by_mac(
+    const tecla_wire_v3_gateway_dispatch_t *gateway,
+    const uint8_t source_mac[TECLA_WIRE_V3_MAC_BYTES],
+    uint8_t *frame, size_t frame_len,
+    uint32_t *bound_id_out, uint32_t *reported_id_out)
+{
+    if (bound_id_out != NULL) *bound_id_out = 0U;
+    if (reported_id_out != NULL) *reported_id_out = 0U;
+    if (gateway == NULL || source_mac == NULL || frame == NULL ||
+        frame_len < TECLA_WIRE_V3_HEADER_SIZE) return false;
+    const uint32_t reported = (uint32_t)frame[4] | ((uint32_t)frame[5] << 8) |
+                              ((uint32_t)frame[6] << 16) | ((uint32_t)frame[7] << 24);
+    if (reported_id_out != NULL) *reported_id_out = reported;
+    for (uint8_t i = 0U; i < gateway->binding_count; ++i) {
+        const tecla_wire_v3_binding_t *binding = &gateway->bindings[i];
+        if (memcmp(binding->mac, source_mac, TECLA_WIRE_V3_MAC_BYTES) != 0) continue;
+        if (bound_id_out != NULL) *bound_id_out = binding->firmware_node_id;
+        if (reported != binding->firmware_node_id &&
+            tecla_wire_v3_set_frame_node_id(frame, frame_len, binding->firmware_node_id) != TECLA_WIRE_V3_OK)
+            return false;
+        return true;
+    }
+    return false;
+}
+
 tecla_wire_v3_dispatch_status_t tecla_wire_v3_gateway_observe_capabilities(
     const tecla_wire_v3_gateway_dispatch_t *gateway,
     const uint8_t source_mac[TECLA_WIRE_V3_MAC_BYTES],

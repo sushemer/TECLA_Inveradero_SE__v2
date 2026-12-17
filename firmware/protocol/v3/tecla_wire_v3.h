@@ -244,4 +244,10 @@ tecla_wire_v3_status_t tecla_wire_v3_encode_sha256_hex(
 
 const char *tecla_wire_v3_status_name(tecla_wire_v3_status_t status);
 
+/* Rewrites only the firmware_node_id of an already valid frame (bytes 4..7).
+ * The gateway uses it to identify a node by its radio MAC: the ID in the frame
+ * is what the board has stored, the bound ID comes from the server manifest. */
+tecla_wire_v3_status_t tecla_wire_v3_set_frame_node_id(
+    uint8_t *frame, size_t frame_len, uint32_t firmware_node_id);
+
 #endif

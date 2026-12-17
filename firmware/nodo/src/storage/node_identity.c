@@ -120,6 +120,27 @@ tecla_identity_result_t tecla_node_identity_provision_once(
         ? TECLA_IDENTITY_OK : TECLA_IDENTITY_STORAGE_ERROR;
 }
 
+uint32_t tecla_node_identity_from_mac(const uint8_t mac[6])
+{
+    if (mac == NULL) return 1U;
+    uint32_t id = ((uint32_t)mac[2] << 24) | ((uint32_t)mac[3] << 16) |
+                  ((uint32_t)mac[4] << 8) | (uint32_t)mac[5];
+    if (id == 0U || id == UINT32_MAX) id = 1U;
+    return id;
+}
+
+bool tecla_node_identity_should_adopt(uint32_t own_firmware_node_id,
+                                      uint32_t gateway_firmware_node_id,
+                                      uint8_t frame_type)
+{
+    /* Solo respuestas que el gateway arma a partir del manifiesto: MANIFEST_CONFIG (7),
+     * MANAGEMENT_RESPONSE (9) y COMMAND_CONFIG (5). */
+    const bool from_manifest = frame_type == 5U || frame_type == 7U || frame_type == 9U;
+    return from_manifest && gateway_firmware_node_id != 0U &&
+           gateway_firmware_node_id != UINT32_MAX &&
+           gateway_firmware_node_id != own_firmware_node_id;
+}
+
 tecla_identity_result_t tecla_node_identity_reprovision(
     const tecla_identity_store_t *store, uint32_t firmware_node_id,
     bool explicit_physical_confirmation)

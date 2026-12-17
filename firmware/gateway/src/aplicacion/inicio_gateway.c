@@ -2836,6 +2836,24 @@ static void procesar_v3_gateway(void *arg)
     gateway_v3_rx_item_t item;
     for (;;) {
         if (xQueueReceive(gateway_v3_rx_queue, &item, portMAX_DELAY) != pdTRUE) continue;
+        /* Identidad por MAC: la MAC de radio identifica la placa. Si está en el
+         * manifiesto, el ID de la trama se reemplaza por el ID vinculado, aunque
+         * la placa tenga guardado otro (placa de reemplazo o sin ID grabado). El
+         * nodo adopta ese ID al recibir la respuesta del gateway. */
+        bool mac_vinculada = false;
+        uint32_t id_vinculado = 0U;
+        uint32_t id_reportado = 0U;
+        if (gateway_v3_mutex != NULL &&
+            xSemaphoreTake(gateway_v3_mutex, portMAX_DELAY) == pdTRUE) {
+            mac_vinculada = tecla_wire_v3_gateway_resolve_by_mac(&gateway_v3_dispatch,
+                item.source_mac, item.frame, item.frame_len, &id_vinculado, &id_reportado);
+            xSemaphoreGive(gateway_v3_mutex);
+        }
+        if (mac_vinculada && id_vinculado != id_reportado) {
+            ESP_LOGI(TAG, "MAC " MACSTR " reporta ID %lu; el manifiesto la vincula al ID %lu y se usa ese",
+                     MAC2STR(item.source_mac), (unsigned long)id_reportado,
+                     (unsigned long)id_vinculado);
+        }
         tecla_wire_v3_frame_view_t received;
         const bool decoded = tecla_wire_v3_decode(item.frame, item.frame_len,
                                                    &received) == TECLA_WIRE_V3_OK;
@@ -2853,22 +2871,14 @@ static void procesar_v3_gateway(void *arg)
         if (received.header.type == TECLA_WIRE_V3_CAPABILITIES) {
             tecla_wire_v3_header_t cap_header;
             tecla_wire_v3_capabilities_t capabilities;
-            bool candidate_id_is_unbound = false;
+            /* Con identidad por MAC, toda placa cuya MAC no está en el manifiesto
+             * es candidata, aunque su ID guardado coincida con el de otro nodo. */
+            const bool candidate_id_is_unbound = !mac_vinculada;
             if (gateway_v3_mutex != NULL &&
                 xSemaphoreTake(gateway_v3_mutex, portMAX_DELAY) == pdTRUE) {
                 result = tecla_wire_v3_gateway_observe_capabilities(
                     &gateway_v3_dispatch, item.source_mac, item.frame,
                     item.frame_len, &cap_header, &capabilities);
-                if (result == TECLA_WIRE_V3_DISPATCH_UNAUTHORIZED) {
-                    candidate_id_is_unbound = true;
-                    for (uint8_t i = 0U; i < gateway_v3_dispatch.binding_count; ++i) {
-                        if (gateway_v3_dispatch.bindings[i].firmware_node_id ==
-                            typed_header.firmware_node_id) {
-                            candidate_id_is_unbound = false;
-                            break;
-                        }
-                    }
-                }
                 xSemaphoreGive(gateway_v3_mutex);
             }
             if (result == TECLA_WIRE_V3_DISPATCH_ACCEPTED) {

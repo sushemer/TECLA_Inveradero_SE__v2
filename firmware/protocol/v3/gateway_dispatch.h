@@ -107,6 +107,17 @@ bool tecla_wire_v3_gateway_is_bound(
  * overflow_count increases so the newest frame can be retained. ACK callback
  * only reports that the radio adapter accepted the send request; the node still
  * must receive and validate the application ACK. No central commit is implied. */
+/* Identity by MAC. The radio MAC is the board's identity; the ID inside the
+ * frame is only what the board has cached. If source_mac is bound, the frame's
+ * ID is replaced by the bound ID so every later step (allowlist, queue, API)
+ * keeps working by ID. Returns false when the MAC is not bound; the frame is
+ * left untouched. Callers must serialize this against set_bindings(). */
+bool tecla_wire_v3_gateway_resolve_by_mac(
+    const tecla_wire_v3_gateway_dispatch_t *gateway,
+    const uint8_t source_mac[TECLA_WIRE_V3_MAC_BYTES],
+    uint8_t *frame, size_t frame_len,
+    uint32_t *bound_id_out, uint32_t *reported_id_out);
+
 tecla_wire_v3_dispatch_status_t tecla_wire_v3_gateway_dispatch_frame(
     tecla_wire_v3_gateway_dispatch_t *gateway,
     const uint8_t source_mac[TECLA_WIRE_V3_MAC_BYTES],

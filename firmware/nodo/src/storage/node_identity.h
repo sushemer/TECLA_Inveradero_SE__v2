@@ -44,4 +44,15 @@ tecla_identity_result_t tecla_node_identity_reprovision(
     const tecla_identity_store_t *store, uint32_t firmware_node_id,
     bool explicit_physical_confirmation);
 
+/* Identidad por MAC. La MAC de radio identifica la placa; el ID es un dato
+ * que asigna la plataforma y que el gateway entrega al nodo.
+ * - from_mac: ID provisional para una placa sin ID grabado (últimos 4 bytes
+ *   de la MAC; nunca 0 ni UINT32_MAX). Lo reemplaza el ID que asigne el gateway.
+ * - should_adopt: true si una respuesta del gateway a este despertar trae otro
+ *   ID; el nodo debe guardarlo y reiniciar para usarlo. */
+uint32_t tecla_node_identity_from_mac(const uint8_t mac[6]);
+bool tecla_node_identity_should_adopt(uint32_t own_firmware_node_id,
+                                      uint32_t gateway_firmware_node_id,
+                                      uint8_t frame_type);
+
 #endif

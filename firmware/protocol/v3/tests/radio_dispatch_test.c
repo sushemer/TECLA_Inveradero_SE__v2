@@ -397,8 +397,52 @@ static void test_manifest_binding_update_keeps_buffer_and_replaces_allowlist(voi
     assert(gateway.queue_count == 1U);
 }
 
+static void test_node_is_identified_by_mac_and_frame_id_is_rewritten(void)
+{
+    /* Placa de reemplazo: guarda el ID 4, pero el manifiesto vincula su MAC al ID 5. */
+    const tecla_wire_v3_binding_t binding = {.firmware_node_id = 5U,
+                                              .mac = {0x38U,0x3EU,0x51U,0x70U,0x78U,0x2CU}};
+    static const uint8_t unknown_mac[6] = {0x38U,0x3EU,0x51U,0x70U,0x78U,0x2DU};
+    tecla_wire_v3_gateway_dispatch_t gateway;
+    assert(tecla_wire_v3_gateway_dispatch_init(&gateway, &binding, 1U) ==
+           TECLA_WIRE_V3_DISPATCH_ACCEPTED);
+    mock_radio_t radio = {0};
+    uint8_t frame[TECLA_WIRE_V3_MAX_FRAME_SIZE];
+    const size_t frame_len = make_telemetry_for_node(frame, 4U, 1U);
+
+    uint32_t bound = 0U, reported = 0U;
+    uint8_t untouched[TECLA_WIRE_V3_MAX_FRAME_SIZE];
+    memcpy(untouched, frame, frame_len);
+    assert(!tecla_wire_v3_gateway_resolve_by_mac(&gateway, unknown_mac, untouched, frame_len,
+        &bound, &reported));
+    assert(bound == 0U && reported == 4U && memcmp(untouched, frame, frame_len) == 0);
+
+    assert(tecla_wire_v3_gateway_dispatch_frame(&gateway, binding.mac, frame, frame_len,
+        mock_send, &radio) == TECLA_WIRE_V3_DISPATCH_UNAUTHORIZED);
+    assert(tecla_wire_v3_gateway_resolve_by_mac(&gateway, binding.mac, frame, frame_len,
+        &bound, &reported));
+    assert(bound == 5U && reported == 4U);
+    tecla_wire_v3_frame_view_t view;
+    assert(tecla_wire_v3_decode(frame, frame_len, &view) == TECLA_WIRE_V3_OK);
+    assert(view.header.firmware_node_id == 5U);
+    assert(tecla_wire_v3_gateway_dispatch_frame(&gateway, binding.mac, frame, frame_len,
+        mock_send, &radio) == TECLA_WIRE_V3_DISPATCH_ACCEPTED);
+    assert(radio.sends == 1U && memcmp(radio.destination, binding.mac, 6U) == 0);
+    assert(tecla_wire_v3_decode(radio.frame, radio.frame_len, &view) == TECLA_WIRE_V3_OK);
+    assert(view.header.firmware_node_id == 5U);
+
+    /* Si el ID ya coincide no se modifica nada. */
+    const size_t same_len = make_telemetry_for_node(frame, 5U, 2U);
+    memcpy(untouched, frame, same_len);
+    assert(tecla_wire_v3_gateway_resolve_by_mac(&gateway, binding.mac, frame, same_len,
+        &bound, &reported));
+    assert(reported == 5U && memcmp(untouched, frame, same_len) == 0);
+    assert(tecla_wire_v3_set_frame_node_id(frame, same_len, 0U) == TECLA_WIRE_V3_ERR_FIELD);
+}
+
 int main(void)
 {
+    test_node_is_identified_by_mac_and_frame_id_is_rewritten();
     test_multiple_registered_nodes_burst_is_queued_in_fifo_order();
     test_registered_wake_requests_sample_and_correlated_ack();
     test_timeout_retry_reuses_identical_frame();

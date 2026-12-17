@@ -619,6 +619,18 @@ tecla_wire_v3_status_t tecla_wire_v3_encode_sha256_hex(
     return TECLA_WIRE_V3_OK;
 }
 
+tecla_wire_v3_status_t tecla_wire_v3_set_frame_node_id(
+    uint8_t *frame, size_t frame_len, uint32_t firmware_node_id)
+{
+    if (frame == NULL) return TECLA_WIRE_V3_ERR_ARGUMENT;
+    if (frame_len < TECLA_WIRE_V3_HEADER_SIZE || frame_len > TECLA_WIRE_V3_MAX_FRAME_SIZE)
+        return TECLA_WIRE_V3_ERR_LENGTH;
+    if (frame[0] != TECLA_WIRE_V3_VERSION) return TECLA_WIRE_V3_ERR_VERSION;
+    if (firmware_node_id == 0U) return TECLA_WIRE_V3_ERR_FIELD;
+    write_u32(frame + 4U, firmware_node_id);
+    return TECLA_WIRE_V3_OK;
+}
+
 const char *tecla_wire_v3_status_name(tecla_wire_v3_status_t status)
 {
     static const char *const names[] = {

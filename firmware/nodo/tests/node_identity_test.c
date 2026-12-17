@@ -35,8 +35,28 @@ static tecla_identity_io_result_t memory_write(void *context, const uint8_t *byt
     return TECLA_IDENTITY_IO_OK;
 }
 
+static void test_identity_by_mac(void)
+{
+    const uint8_t mac[6] = {0x38U, 0x3EU, 0x51U, 0x70U, 0x78U, 0x2CU};
+    assert(tecla_node_identity_from_mac(mac) == 0x5170782CU);
+    const uint8_t zero_tail[6] = {0x38U, 0x3EU, 0U, 0U, 0U, 0U};
+    assert(tecla_node_identity_from_mac(zero_tail) == 1U);
+    const uint8_t ones_tail[6] = {0U, 0U, 0xFFU, 0xFFU, 0xFFU, 0xFFU};
+    assert(tecla_node_identity_from_mac(ones_tail) == 1U);
+    /* Respuesta del gateway con otro ID: se adopta. */
+    assert(tecla_node_identity_should_adopt(4U, 5U, 9U));
+    assert(tecla_node_identity_should_adopt(0x5170782CU, 5U, 7U));
+    assert(tecla_node_identity_should_adopt(4U, 5U, 5U));
+    /* Mismo ID, ID inválido o tramas que no vienen del manifiesto: no. */
+    assert(!tecla_node_identity_should_adopt(5U, 5U, 9U));
+    assert(!tecla_node_identity_should_adopt(4U, 0U, 9U));
+    assert(!tecla_node_identity_should_adopt(4U, UINT32_MAX, 9U));
+    assert(!tecla_node_identity_should_adopt(4U, 5U, 4U));
+}
+
 int main(void)
 {
+    test_identity_by_mac();
     const uint8_t golden[TECLA_NODE_IDENTITY_RECORD_SIZE] = {
         'T', 'N', 'I', 'D', 1U, 0x78U, 0x56U, 0x34U, 0x12U,
         0xA5U, 0xDDU, 0xB3U, 0x03U,

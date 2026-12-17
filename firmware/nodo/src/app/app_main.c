@@ -12,6 +12,8 @@
 #include "../configuracion/configuracion_remota.h"
 #include "../storage/configuracion_nvs.h"
 #include "../storage/node_identity_nvs.h"
+#include "../storage/node_identity.h"
+#include "esp_mac.h"
 #include "../storage/cadencia_gateway_nvs.h"
 #if defined(CONFIG_TECLA_NODE_TIMER_DEEP_SLEEP) && CONFIG_TECLA_NODE_TIMER_DEEP_SLEEP
 #include "esp_attr.h"
@@ -127,9 +129,22 @@ void app_main(void)
     const esp_err_t identidad_err =
         tecla_node_identity_nvs_load(&firmware_node_id, &identidad_provisionada);
     if (identidad_err != ESP_OK || !identidad_provisionada) {
+#if defined(CONFIG_TECLA_NODE_ID_FROM_GATEWAY) && CONFIG_TECLA_NODE_ID_FROM_GATEWAY
+        /* Sin ID grabado: la placa se identifica por su MAC. Usa un ID provisional
+         * y adopta el que le asigne el gateway en su primera respuesta. */
+        uint8_t mac_sta[6] = {0};
+        if (esp_read_mac(mac_sta, ESP_MAC_WIFI_STA) != ESP_OK) {
+            ESP_LOGE(TAG, "No se pudo leer la MAC de radio; nodo detenido en estado seguro");
+            return;
+        }
+        firmware_node_id = tecla_node_identity_from_mac(mac_sta);
+        ESP_LOGW(TAG, "Sin ID grabado (err=%s): ID provisional %lu tomado de la MAC " MACSTR "; el gateway asignará el definitivo",
+                 esp_err_to_name(identidad_err), (unsigned long)firmware_node_id, MAC2STR(mac_sta));
+#else
         ESP_LOGE(TAG, "UNPROVISIONED: firmware_node_id ausente o inválido (err=%s); nodo detenido en estado seguro",
                  esp_err_to_name(identidad_err));
         return;
+#endif
     }
     ESP_LOGI(TAG, "Identidad técnica firmware_node_id=%lu cargada de NVS; no es el ID v2 legacy ni un ID SQL",
              (unsigned long)firmware_node_id);

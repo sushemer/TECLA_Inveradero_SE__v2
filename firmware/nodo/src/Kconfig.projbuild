@@ -10,6 +10,16 @@ config TECLA_NODE_IDENTITY_CONSOLE
 	  nodo; el ID no es la MAC, el ID SQL ni el perfil de sensores. Desactívelo
 	  antes de instalar el equipo.
 
+config TECLA_NODE_ID_FROM_GATEWAY
+	bool "Identificar la placa por su MAC (el gateway asigna el ID)"
+	default y
+	help
+	  La plataforma vincula la placa por su MAC de radio. Si la placa no tiene
+	  ID grabado, arranca con un ID provisional tomado de su MAC. Cuando el
+	  gateway responde con el ID que la plataforma asignó a esa MAC, el nodo lo
+	  guarda en NVS y reinicia para usarlo. Así una placa nueva o de reemplazo
+	  no necesita la consola de provisionamiento.
+
 menu "Comunicación con el gateway"
 
 config TECLA_NODE_ESPNOW_ENABLE
@@ -18,7 +28,7 @@ config TECLA_NODE_ESPNOW_ENABLE
 	default n
 	help
 	  Activa el intercambio de configuración, lecturas y confirmaciones con el
-	  gateway. Requiere que la identidad del nodo esté provisionada y que se haya
+	  gateway. Requiere identidad del nodo (grabada o asignada por MAC) y que se haya
 	  configurado la MAC del gateway. Debe activarse también en el gateway. El
 	  perfil de sensores se elige por separado abajo; esta opción no activa cifrado.
 

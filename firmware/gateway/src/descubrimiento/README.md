@@ -1,6 +1,6 @@
 # Observación de nodos sin vincular
 
-Con `CONFIG_TECLA_GATEWAY_ESPNOW_NODES_ENABLE=y`, el gateway recibe anuncios `CAPABILITIES`. Si el ID técnico no tiene vínculo, guarda la observación en una cola RAM acotada y la publica a la API. Si el ID ya está vinculado pero llega desde otra MAC, la rechaza como discrepancia y no la presenta como un nuevo candidato:
+Con `CONFIG_TECLA_GATEWAY_ESPNOW_NODES_ENABLE=y`, el gateway recibe anuncios `CAPABILITIES`. La placa se identifica por su MAC de radio (17-dic-2026): si la MAC no está en el manifiesto, guarda la observación en una cola RAM acotada y la publica a la API, aunque el ID que reporte la placa coincida con el de otro nodo. Si la MAC sí está en el manifiesto, el gateway reemplaza el ID de la trama por el ID vinculado (`tecla_wire_v3_gateway_resolve_by_mac`) y la placa lo adopta al recibir la respuesta:
 
 `POST /api/gateway/v1/discovery/candidates`
 

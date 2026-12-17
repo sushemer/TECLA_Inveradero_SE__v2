@@ -31,6 +31,9 @@
 #include "../storage/cadencia_gateway_nvs.h"
 #include "../storage/manifest_config_nvs.h"
 #include "../storage/node_radio_channel_nvs.h"
+#include "../storage/node_identity.h"
+#include "../storage/node_identity_nvs.h"
+#include "esp_system.h"
 
 #if __has_include("node_config.local.h")
 #include "node_config.local.h"
@@ -257,6 +260,27 @@ static void receive_callback(const esp_now_recv_info_t *info,
     memcpy(item.frame, data, (size_t)data_len);
     item.frame_len = (uint16_t)data_len;
     (void)xQueueSend(s_rx_queue, &item, 0U);
+}
+
+/* Identidad por MAC: el gateway resolvió esta placa por su MAC y respondió con
+ * el ID que la plataforma le asignó. Se guarda en NVS y se reinicia para que
+ * todo el estado (manifiesto, cadencia, comandos) use ese ID desde el arranque. */
+static void adoptar_id_del_gateway(uint32_t gateway_id, uint8_t frame_type)
+{
+#if defined(CONFIG_TECLA_NODE_ID_FROM_GATEWAY) && CONFIG_TECLA_NODE_ID_FROM_GATEWAY
+    if (!tecla_node_identity_should_adopt(s_firmware_node_id, gateway_id, frame_type)) return;
+    ESP_LOGW(TAG, "El gateway identifica esta placa por su MAC con el ID %lu (tenía %lu); se guarda y se reinicia",
+             (unsigned long)gateway_id, (unsigned long)s_firmware_node_id);
+    const esp_err_t err = tecla_node_identity_nvs_reprovision(gateway_id, true);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "No se pudo guardar el ID asignado por el gateway: %s", esp_err_to_name(err));
+        return;
+    }
+    esp_restart();
+#else
+    (void)gateway_id;
+    (void)frame_type;
+#endif
 }
 
 static esp_err_t initialize_radio(uint32_t firmware_node_id)
@@ -805,9 +829,13 @@ esp_err_t tecla_node_wire_v3_radio_rendezvous(
         tecla_wire_v3_message_t incoming_message;
         if (tecla_wire_v3_decode_typed(item.frame, item.frame_len,
                 &incoming_header, &incoming_message) != TECLA_WIRE_V3_OK ||
-            incoming_header.firmware_node_id != s_firmware_node_id ||
             memcmp(incoming_header.boot_id, s_boot_id, sizeof(s_boot_id)) != 0)
             continue;
+        if (incoming_header.firmware_node_id != s_firmware_node_id) {
+            if (incoming_header.seq == wake_seq)
+                adoptar_id_del_gateway(incoming_header.firmware_node_id, incoming_header.type);
+            continue;
+        }
         if (incoming_header.type == TECLA_WIRE_V3_COMMAND_CONFIG) {
             if (incoming_header.seq != wake_seq || incoming_header.seq == 0U ||
                 incoming_header.seq == UINT32_MAX)
