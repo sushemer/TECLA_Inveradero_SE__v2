@@ -23,6 +23,8 @@
 #define TECLA_MANAGEMENT_ACK_TIMEOUT_US UINT64_C(5000000)
 #define TECLA_NETWORK_CONFIG_BODY_MAX 768U
 #define TECLA_BATTERY_CONFIG_BODY_MAX 512U
+#define TECLA_WIFI_SCAN_MAX_NETWORKS 32U
+#define TECLA_WIFI_SCAN_SSID_LENGTH 33U
 #define TECLA_LOCAL_MANAGEMENT_REASON_RAW_BUFFER_FULL UINT8_C(0x80)
 
 static const char *TAG = "gateway_local";
@@ -56,6 +58,17 @@ static SemaphoreHandle_t s_network_mutex;
 static tecla_gateway_network_settings_t s_network_settings;
 static tecla_battery_cadence_config_t s_battery_cadence_config;
 static bool s_sta_connected;
+typedef struct {
+    char ssid[TECLA_WIFI_SCAN_SSID_LENGTH];
+    int8_t rssi;
+    uint8_t channel;
+    bool secured;
+} tecla_wifi_scan_result_t;
+static tecla_wifi_scan_result_t s_wifi_scan_results[TECLA_WIFI_SCAN_MAX_NETWORKS];
+static size_t s_wifi_scan_result_count;
+static bool s_wifi_scan_running;
+static bool s_wifi_scan_complete;
+static esp_err_t s_wifi_scan_error;
 static uint32_t s_radio_rx_dropped;
 static uint32_t s_telemetry_pending;
 static uint32_t s_telemetry_capacity;
@@ -157,6 +170,8 @@ static esp_err_t network_config_get_handler(httpd_req_t *request)
     if (root == NULL) return ESP_ERR_NO_MEM;
     cJSON_AddStringToObject(root, "wifi_ssid", settings.wifi_ssid);
     cJSON_AddBoolToObject(root, "password_configured", settings.wifi_password[0] != '\0');
+    cJSON_AddBoolToObject(root, "wifi_open",
+        settings.wifi_ssid[0] != '\0' && settings.wifi_password[0] == '\0');
     cJSON_AddStringToObject(root, "api_base_url", settings.api_base_url);
     cJSON_AddBoolToObject(root, "sta_connected", connected);
     cJSON_AddBoolToObject(root, "api_configured", settings.api_base_url[0] != '\0');
@@ -182,6 +197,196 @@ static esp_err_t network_config_get_handler(httpd_req_t *request)
     const esp_err_t err = httpd_resp_send(request, body, HTTPD_RESP_USE_STRLEN);
     cJSON_free(body);
     return err;
+}
+
+static bool scan_result_add_or_update(tecla_wifi_scan_result_t *results, size_t *count,
+                                      const wifi_ap_record_t *record)
+{
+    if (results == NULL || count == NULL || record == NULL || record->ssid[0] == '\0' ||
+        record->primary < 1U || record->primary > 13U) return true;
+
+    char ssid[TECLA_WIFI_SCAN_SSID_LENGTH] = {0};
+    memcpy(ssid, record->ssid, sizeof(ssid) - 1U);
+    ssid[sizeof(ssid) - 1U] = '\0';
+    for (size_t index = 0U; index < *count; ++index) {
+        if (strcmp(results[index].ssid, ssid) == 0) {
+            if (record->rssi > results[index].rssi) {
+                results[index].rssi = record->rssi;
+                results[index].channel = record->primary;
+                results[index].secured = record->authmode != WIFI_AUTH_OPEN;
+            }
+            return true;
+        }
+    }
+    if (*count >= TECLA_WIFI_SCAN_MAX_NETWORKS) return false;
+    tecla_wifi_scan_result_t *result = &results[(*count)++];
+    (void)snprintf(result->ssid, sizeof(result->ssid), "%s", ssid);
+    result->rssi = record->rssi;
+    result->channel = record->primary;
+    result->secured = record->authmode != WIFI_AUTH_OPEN;
+    return true;
+}
+
+static void wifi_scan_task(void *arg)
+{
+    (void)arg;
+    tecla_wifi_scan_result_t results[TECLA_WIFI_SCAN_MAX_NETWORKS] = {0};
+    size_t result_count = 0U;
+    esp_err_t scan_error = ESP_OK;
+    wifi_mode_t mode = WIFI_MODE_NULL;
+    if (esp_wifi_get_mode(&mode) != ESP_OK ||
+        (mode != WIFI_MODE_STA && mode != WIFI_MODE_APSTA)) {
+        scan_error = ESP_ERR_INVALID_STATE;
+    }
+
+    uint8_t first_channel = 1U;
+    uint8_t last_channel = 13U;
+    wifi_country_t country = {0};
+    if (scan_error == ESP_OK && esp_wifi_get_country(&country) == ESP_OK &&
+        country.nchan > 0U) {
+        first_channel = country.schan;
+        const uint16_t country_last = (uint16_t)country.schan + country.nchan - 1U;
+        if (country_last < last_channel) last_channel = (uint8_t)country_last;
+    }
+    for (uint8_t channel = first_channel; scan_error == ESP_OK &&
+         channel <= last_channel; ++channel) {
+        wifi_scan_config_t config = {
+            .ssid = NULL,
+            .bssid = NULL,
+            .channel = channel,
+            .show_hidden = false,
+            .scan_type = WIFI_SCAN_TYPE_ACTIVE,
+            .scan_time.active = {.min = 40U, .max = 120U},
+        };
+        scan_error = esp_wifi_scan_start(&config, true);
+        if (scan_error != ESP_OK) break;
+
+        uint16_t ap_count = 0U;
+        scan_error = esp_wifi_scan_get_ap_num(&ap_count);
+        if (scan_error != ESP_OK || ap_count == 0U) continue;
+        if (ap_count > 64U) ap_count = 64U;
+        wifi_ap_record_t *records = calloc(ap_count, sizeof(*records));
+        if (records == NULL) {
+            scan_error = ESP_ERR_NO_MEM;
+            break;
+        }
+        scan_error = esp_wifi_scan_get_ap_records(&ap_count, records);
+        if (scan_error == ESP_OK) {
+            for (uint16_t index = 0U; index < ap_count; ++index) {
+                if (!scan_result_add_or_update(results, &result_count, &records[index])) {
+                    ESP_LOGW(TAG, "Se alcanzó el límite de redes Wi-Fi mostradas");
+                    break;
+                }
+            }
+        }
+        free(records);
+    }
+
+    if (s_network_mutex != NULL &&
+        xSemaphoreTake(s_network_mutex, portMAX_DELAY) == pdTRUE) {
+        memcpy(s_wifi_scan_results, results, sizeof(results));
+        s_wifi_scan_result_count = result_count;
+        s_wifi_scan_error = scan_error;
+        s_wifi_scan_complete = true;
+        s_wifi_scan_running = false;
+        xSemaphoreGive(s_network_mutex);
+    }
+    vTaskDelete(NULL);
+}
+
+static esp_err_t wifi_scan_get_handler(httpd_req_t *request)
+{
+    if (!request_from_gateway_softap(request)) {
+        httpd_resp_send_err(request, HTTPD_403_FORBIDDEN,
+                            "connect to the gateway access point to scan Wi-Fi");
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (s_network_mutex == NULL ||
+        xSemaphoreTake(s_network_mutex, pdMS_TO_TICKS(100)) != pdTRUE) {
+        httpd_resp_set_status(request, "503 Service Unavailable");
+        return httpd_resp_sendstr(request, "configuration busy");
+    }
+    const bool running = s_wifi_scan_running;
+    const bool complete = s_wifi_scan_complete;
+    const esp_err_t scan_error = s_wifi_scan_error;
+    const size_t count = s_wifi_scan_result_count;
+    tecla_wifi_scan_result_t results[TECLA_WIFI_SCAN_MAX_NETWORKS] = {0};
+    memcpy(results, s_wifi_scan_results, sizeof(results));
+    xSemaphoreGive(s_network_mutex);
+
+    cJSON *root = cJSON_CreateObject();
+    cJSON *networks = cJSON_CreateArray();
+    if (root == NULL || networks == NULL) {
+        cJSON_Delete(root);
+        cJSON_Delete(networks);
+        return ESP_ERR_NO_MEM;
+    }
+    cJSON_AddBoolToObject(root, "scanning", running);
+    cJSON_AddBoolToObject(root, "complete", complete);
+    cJSON_AddStringToObject(root, "band", "2.4 GHz");
+    if (complete && scan_error != ESP_OK)
+        cJSON_AddStringToObject(root, "error", esp_err_to_name(scan_error));
+    for (size_t index = 0U; index < count; ++index) {
+        cJSON *item = cJSON_CreateObject();
+        if (item == NULL) continue;
+        cJSON_AddStringToObject(item, "ssid", results[index].ssid);
+        cJSON_AddNumberToObject(item, "rssi", results[index].rssi);
+        cJSON_AddNumberToObject(item, "channel", results[index].channel);
+        cJSON_AddBoolToObject(item, "secured", results[index].secured);
+        cJSON_AddItemToArray(networks, item);
+    }
+    cJSON_AddItemToObject(root, "networks", networks);
+    char *body = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    if (body == NULL) return ESP_ERR_NO_MEM;
+    httpd_resp_set_status(request, running ? "202 Accepted" : "200 OK");
+    httpd_resp_set_type(request, "application/json; charset=utf-8");
+    httpd_resp_set_hdr(request, "Cache-Control", "no-store");
+    const esp_err_t err = httpd_resp_send(request, body, HTTPD_RESP_USE_STRLEN);
+    cJSON_free(body);
+    return err;
+}
+
+static esp_err_t wifi_scan_post_handler(httpd_req_t *request)
+{
+    if (!request_from_gateway_softap(request)) {
+        httpd_resp_send_err(request, HTTPD_403_FORBIDDEN,
+                            "connect to the gateway access point to scan Wi-Fi");
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (s_network_mutex == NULL ||
+        xSemaphoreTake(s_network_mutex, pdMS_TO_TICKS(100)) != pdTRUE) {
+        httpd_resp_set_status(request, "503 Service Unavailable");
+        return httpd_resp_sendstr(request, "configuration busy");
+    }
+    if (s_wifi_scan_running) {
+        xSemaphoreGive(s_network_mutex);
+        httpd_resp_set_status(request, "202 Accepted");
+        httpd_resp_set_type(request, "application/json; charset=utf-8");
+        return httpd_resp_sendstr(request, "{\"scanning\":true}");
+    }
+    s_wifi_scan_running = true;
+    s_wifi_scan_complete = false;
+    s_wifi_scan_error = ESP_OK;
+    s_wifi_scan_result_count = 0U;
+    memset(s_wifi_scan_results, 0, sizeof(s_wifi_scan_results));
+    xSemaphoreGive(s_network_mutex);
+
+    if (xTaskCreate(wifi_scan_task, "gateway_wifi_scan", 4096U, NULL, 3U, NULL) != pdPASS) {
+        if (xSemaphoreTake(s_network_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+            s_wifi_scan_running = false;
+            s_wifi_scan_complete = true;
+            s_wifi_scan_error = ESP_ERR_NO_MEM;
+            xSemaphoreGive(s_network_mutex);
+        }
+        httpd_resp_set_status(request, "503 Service Unavailable");
+        httpd_resp_sendstr(request, "could not start Wi-Fi scan");
+        return ESP_ERR_NO_MEM;
+    }
+    httpd_resp_set_status(request, "202 Accepted");
+    httpd_resp_set_type(request, "application/json; charset=utf-8");
+    httpd_resp_set_hdr(request, "Cache-Control", "no-store");
+    return httpd_resp_sendstr(request, "{\"scanning\":true}");
 }
 
 static bool json_uint32(cJSON *object, const char *name, uint32_t *value_out)
@@ -338,6 +543,14 @@ static esp_err_t network_config_post_handler(httpd_req_t *request)
     char new_ssid[TECLA_GATEWAY_WIFI_SSID_CAPACITY] = {0};
     char new_password[TECLA_GATEWAY_WIFI_PASSWORD_CAPACITY] = {0};
     char new_api_url[TECLA_GATEWAY_API_BASE_URL_CAPACITY] = {0};
+    cJSON *open_network_item = cJSON_GetObjectItemCaseSensitive(root, "wifi_open");
+    if (open_network_item != NULL && !cJSON_IsBool(open_network_item)) {
+        cJSON_Delete(root);
+        httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST,
+                            "wifi_open must be a boolean");
+        return ESP_ERR_INVALID_ARG;
+    }
+    const bool new_wifi_open = cJSON_IsTrue(open_network_item);
     const bool fields_valid =
         json_string_copy(root, "wifi_ssid", new_ssid, sizeof(new_ssid), true) &&
         json_string_copy(root, "wifi_password", new_password, sizeof(new_password), true) &&
@@ -364,7 +577,14 @@ static esp_err_t network_config_post_handler(httpd_req_t *request)
     tecla_gateway_network_settings_t candidate = s_network_settings;
     (void)snprintf(candidate.wifi_ssid, sizeof(candidate.wifi_ssid), "%s", new_ssid);
     (void)snprintf(candidate.api_base_url, sizeof(candidate.api_base_url), "%s", new_api_url);
-    if (new_ssid[0] == '\0') {
+    if (new_wifi_open && (new_ssid[0] == '\0' || new_password[0] != '\0')) {
+        xSemaphoreGive(s_network_mutex);
+        httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST,
+                            "an open network requires an SSID and no password");
+        return ESP_ERR_INVALID_ARG;
+    } else if (new_ssid[0] == '\0') {
+        candidate.wifi_password[0] = '\0';
+    } else if (new_wifi_open) {
         candidate.wifi_password[0] = '\0';
     } else if (new_password[0] != '\0') {
         (void)snprintf(candidate.wifi_password, sizeof(candidate.wifi_password), "%s",
@@ -373,7 +593,7 @@ static esp_err_t network_config_post_handler(httpd_req_t *request)
                s_network_settings.wifi_password[0] == '\0') {
         xSemaphoreGive(s_network_mutex);
         httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST,
-                            "enter an 8-63 character WPA2 password for this network");
+                            "enter an 8-63 character password or select an open network");
         return ESP_ERR_INVALID_ARG;
     }
     if (!tecla_gateway_network_settings_valid(&candidate)) {
@@ -1029,7 +1249,8 @@ esp_err_t tecla_gateway_local_server_start(tecla_rssi_monitor_t *monitor,
     s_node_count = node_count;
 
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
-    config.max_uri_handlers = 8U;
+    /* 10 rutas actuales entre panel, lecturas, red, escaneo y batería; deja margen. */
+    config.max_uri_handlers = 12U;
     esp_err_t err = httpd_start(&s_server, &config);
     if (err != ESP_OK) return err;
     const httpd_uri_t page = {.uri = "/", .method = HTTP_GET, .handler = page_handler};
@@ -1041,6 +1262,10 @@ esp_err_t tecla_gateway_local_server_start(tecla_rssi_monitor_t *monitor,
                                      .handler = network_config_get_handler};
     const httpd_uri_t network_post = {.uri = "/api/config/network", .method = HTTP_POST,
                                       .handler = network_config_post_handler};
+    const httpd_uri_t wifi_scan_get = {.uri = "/api/config/wifi-scan", .method = HTTP_GET,
+                                       .handler = wifi_scan_get_handler};
+    const httpd_uri_t wifi_scan_post = {.uri = "/api/config/wifi-scan", .method = HTTP_POST,
+                                        .handler = wifi_scan_post_handler};
     const httpd_uri_t battery_get = {.uri = "/api/config/battery", .method = HTTP_GET,
                                      .handler = battery_config_get_handler};
     const httpd_uri_t battery_post = {.uri = "/api/config/battery", .method = HTTP_POST,
@@ -1051,6 +1276,8 @@ esp_err_t tecla_gateway_local_server_start(tecla_rssi_monitor_t *monitor,
     if (err == ESP_OK) err = httpd_register_uri_handler(s_server, &local_readings);
     if (err == ESP_OK) err = httpd_register_uri_handler(s_server, &network_get);
     if (err == ESP_OK) err = httpd_register_uri_handler(s_server, &network_post);
+    if (err == ESP_OK) err = httpd_register_uri_handler(s_server, &wifi_scan_get);
+    if (err == ESP_OK) err = httpd_register_uri_handler(s_server, &wifi_scan_post);
     if (err == ESP_OK) err = httpd_register_uri_handler(s_server, &battery_get);
     if (err == ESP_OK) err = httpd_register_uri_handler(s_server, &battery_post);
     if (err != ESP_OK) {

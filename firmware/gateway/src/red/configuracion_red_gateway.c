@@ -100,7 +100,7 @@ bool tecla_gateway_network_settings_valid(
         !printable_without_control(settings->api_base_url, api_length)) return false;
 
     if (ssid_length == 0U) return password_length == 0U;
-    if (password_length < 8U) return false;
+    if (password_length != 0U && password_length < 8U) return false;
     if (api_length != 0U) {
         char test_url[TECLA_GATEWAY_API_BASE_URL_CAPACITY];
         if (tecla_gateway_api_url_build(settings->api_base_url, "/lecturas",

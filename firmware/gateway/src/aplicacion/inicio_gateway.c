@@ -2004,7 +2004,8 @@ static esp_err_t iniciar_wifi(void)
            strlen(network_settings.wifi_password) + 1U);
 // Cero permite buscar el router en todos los canales permitidos.
     wifi_config.sta.channel = 0U;
-    wifi_config.sta.threshold.authmode = WIFI_AUTH_WPA2_PSK;
+    wifi_config.sta.threshold.authmode = network_settings.wifi_password[0] == '\0'
+        ? WIFI_AUTH_OPEN : WIFI_AUTH_WPA2_PSK;
     gateway_ap_config = (wifi_config_t){0};
     const size_t ap_ssid_length = strlen(TECLA_GATEWAY_LOCAL_AP_SSID);
     if (ap_ssid_length == 0U || ap_ssid_length > sizeof(gateway_ap_config.ap.ssid))
