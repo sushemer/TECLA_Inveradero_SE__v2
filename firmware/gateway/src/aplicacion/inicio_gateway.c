@@ -178,6 +178,12 @@ static tecla_gateway_reading_average_cache_t gateway_average_cache EXT_RAM_BSS_A
 #endif
 static bool local_ap_only_mode;
 static bool sta_credentials_configured;
+// Durante el arranque se reintenta la conexión al router de inmediato unas
+// cuantas veces: un hotspot de teléfono o un router que tarda en anunciarse
+// suele fallar en el primer intento.
+#define WIFI_INITIAL_QUICK_RETRIES 8U
+static volatile bool wifi_initial_phase;
+static volatile uint8_t wifi_initial_retries;
 static wifi_config_t gateway_ap_config;
 static tecla_gateway_network_settings_t network_settings;
 static uint32_t last_sequence[5];
@@ -1852,7 +1858,6 @@ static void wifi_event_handler(void *arg, esp_event_base_t event_base,
                                int32_t event_id, void *event_data)
 {
     (void)arg;
-    (void)event_data;
     if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_START) {
         if (!local_ap_only_mode && sta_credentials_configured) {
             tecla_gateway_status_led_set_state(TECLA_GATEWAY_LED_WIFI_CONNECTING);
@@ -1864,8 +1869,22 @@ static void wifi_event_handler(void *arg, esp_event_base_t event_base,
         xEventGroupClearBits(wifi_events, WIFI_CONNECTED_BIT);
         tecla_gateway_local_server_set_network_status(false);
         if (sta_credentials_configured) {
+            const wifi_event_sta_disconnected_t *info =
+                (const wifi_event_sta_disconnected_t *)event_data;
+            const unsigned reason = info != NULL ? (unsigned)info->reason : 0U;
+            const int rssi = info != NULL ? (int)info->rssi : 0;
             tecla_gateway_status_led_set_state(TECLA_GATEWAY_LED_WIFI_OFFLINE);
-            ESP_LOGW(TAG, "Wi-Fi STA desconectado; se programó un reintento con espera escalonada");
+            if (wifi_initial_phase && !local_ap_only_mode &&
+                wifi_initial_retries < WIFI_INITIAL_QUICK_RETRIES) {
+                ++wifi_initial_retries;
+                ESP_LOGW(TAG, "Wi-Fi STA no conectó (motivo %u, RSSI %d dBm); reintento inmediato %u de %u",
+                         reason, rssi, (unsigned)wifi_initial_retries,
+                         (unsigned)WIFI_INITIAL_QUICK_RETRIES);
+                (void)esp_wifi_connect();
+                return;
+            }
+            ESP_LOGW(TAG, "Wi-Fi STA desconectado (motivo %u, RSSI %d dBm); se programó un reintento con espera escalonada",
+                     reason, rssi);
             xEventGroupSetBits(wifi_events, WIFI_RETRY_REQUEST_BIT);
         } else {
             tecla_gateway_status_led_set_state(TECLA_GATEWAY_LED_LOCAL_ONLY);
@@ -2010,6 +2029,9 @@ static esp_err_t iniciar_wifi(void)
     wifi_config.sta.channel = 0U;
     wifi_config.sta.threshold.authmode = network_settings.wifi_password[0] == '\0'
         ? WIFI_AUTH_OPEN : WIFI_AUTH_WPA2_PSK;
+// Acepta routers WPA2/WPA3 de transición sin exigir PMF.
+    wifi_config.sta.pmf_cfg.capable = true;
+    wifi_config.sta.pmf_cfg.required = false;
     gateway_ap_config = (wifi_config_t){0};
     const size_t ap_ssid_length = strlen(TECLA_GATEWAY_LOCAL_AP_SSID);
     if (ap_ssid_length == 0U || ap_ssid_length > sizeof(gateway_ap_config.ap.ssid))
@@ -2039,6 +2061,8 @@ static esp_err_t iniciar_wifi(void)
     if (sta_credentials_configured) {
         ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wifi_config));
     }
+    wifi_initial_retries = 0U;
+    wifi_initial_phase = sta_credentials_configured;
     ESP_ERROR_CHECK(esp_wifi_start());
 #if defined(CONFIG_TECLA_GATEWAY_WIFI_24GHZ_ONLY) && \
     CONFIG_TECLA_GATEWAY_WIFI_24GHZ_ONLY
@@ -2085,6 +2109,7 @@ static esp_err_t iniciar_wifi(void)
     }
     const EventBits_t bits = xEventGroupWaitBits(wifi_events, WIFI_CONNECTED_BIT,
         pdFALSE, pdFALSE, pdMS_TO_TICKS(WIFI_CONNECT_TIMEOUT_MS));
+    wifi_initial_phase = false;
     if ((bits & WIFI_CONNECTED_BIT) == 0U) {
         ESP_LOGW(TAG, "STA sin conexión en timeout; se mantiene servicio local y se reintentará periódicamente (canal ESP-NOW %u)",
                  (unsigned)TECLA_GATEWAY_ESPNOW_FALLBACK_CHANNEL);
