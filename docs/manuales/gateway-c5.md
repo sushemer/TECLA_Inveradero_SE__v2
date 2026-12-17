@@ -89,7 +89,7 @@ flowchart TD
   H --> DB[Confirmar registro en API/BD y aplicación web]
 ```
 
-El formulario local de CimaInvernadero envía `sensor_id`, `sensor_firmware_id` y `canal`, y el contrato los conserva. Guardar crea un mapping solicitado, pero no confirma que el cableado corresponda ni que el nodo lo haya aplicado. El flujo de acuse está detallado en la [guía de usuario de la plataforma](guia-usuario-plataforma.md#5-seguir-la-confirmacion-de-la-configuracion) y la [guía web/API local de CimaInvernadero](../../../CimaInvernadero/docs/manuales/plataforma-web-api.md). La copia de GitHub en rama `test` puede estar detrás del checkout local.
+El formulario local de CimaInvernadero envía `sensor_id`, `sensor_firmware_id` y `canal`, y el contrato los conserva. Guardar crea un mapping solicitado, pero no confirma que el cableado corresponda ni que el nodo lo haya aplicado. El flujo de acuse está detallado en la [guía de usuario de la plataforma](guia-usuario-plataforma.md#5-seguir-la-confirmacion-de-la-configuracion) y la [contrato API_GATEWAY_V1 de la rama test de CimaInvernadero](https://github.com/ClubTECLA/CimaInvernadero/blob/test/docs/API_GATEWAY_V1.md). El contrato y la aplicación web se mantienen en un repositorio separado; consulta sus archivos y despliegues por separado.
 
 ## 6. Prueba observada y límites
 

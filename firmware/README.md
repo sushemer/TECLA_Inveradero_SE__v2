@@ -2,6 +2,8 @@
 
 Esta carpeta contiene los dos proyectos ESP-IDF del repositorio: nodo y gateway. Empiece por esta guía; para el estado real y sus límites, consulte [STATUS_CANDIDATO.md](STATUS_CANDIDATO.md) y el [mapa del repositorio](../docs/arquitectura/00-mapa-del-repositorio.md).
 
+El inventario de directorios de compilación se mantiene en [BUILD_CATALOG.md](BUILD_CATALOG.md).
+
 ## Proyectos y entrada de compilación
 
 | Proyecto | Entrada de aplicación | Configuración del target |

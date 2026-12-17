@@ -2,6 +2,9 @@
 
 **Estado:** pendiente. `firmware/nodo/sdkconfig.install-node3` conserva los valores del candidato existente y solo lleva una marca de estado. No es un preset autorizado para compilar/grabar hasta resolver el pinout.
 
+## Nota de vigencia (14-dic-2026)
+
+Los 600 s descritos abajo corresponden al artefacto histórico del 8-dic-2026; no son el valor inicial vigente. Kconfig usa 30 s como respaldo si NVS no contiene una cadencia válida. Tras recibir una orden válida, el nodo guarda el intervalo del gateway; una configuración ya persistida no cambia solo por editar Kconfig. La discrepancia de pines de este informe sigue siendo una observación histórica y no debe resolverse sin revisar la unidad física.
 ## Evidencia local cotejada
 
 - El artefacto existente `firmware/nodo/build-install-node3-20261208/config/sdkconfig.h` declara target ESP32-C3, DHT22 activo en GPIO5, divisor activo con ADC channel 4, resistencias 220000/100000 Ω y ventana inicial de gateway de 600 s.

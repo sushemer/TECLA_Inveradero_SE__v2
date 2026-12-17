@@ -21,13 +21,12 @@ dormir para intentar en el siguiente ciclo.
 
 ## Decisiones para el proyecto
 
-- Intervalo inicial: 10 minutos.
-- Antes de recibir la primera configuración: intervalo de incorporación corto,
-  limitado para no gastar batería indefinidamente.
-- El nodo no conservará una cola histórica completa en la primera versión.
-- La configuración más reciente reemplazará la anterior.
-- El intervalo efectivo y el estado de batería deben formar parte del estado
-  del nodo, no de una suposición del gateway.
+- Cadencia inicial de respaldo: 30 segundos para todos los targets, solo si NVS aún no tiene una cadencia válida.
+- Después de recibir una instrucción válida, el nodo persiste y usa el intervalo del gateway. Si pierde comunicación, conserva el último intervalo.
+- Editar el default de Kconfig no borra el valor ya guardado en NVS.
+- El gateway decide la política por batería y modo; el nodo no elige su cadencia según el porcentaje de batería.
+- La configuración más reciente reemplaza la anterior cuando el nodo recibe y aplica una instrucción válida.
+- El nodo no conserva una cola histórica completa en la primera versión.
 
 ## Riesgos a probar
 

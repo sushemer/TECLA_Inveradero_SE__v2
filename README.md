@@ -8,6 +8,8 @@
 - [Índice de documentación](docs/README.md)
 - [Manuales por perfil](docs/manuales/README.md)
 - [Guía del firmware](firmware/README.md)
+- [Estructura y organización del repositorio](docs/estructura-repositorio.md)
+- [Índice y restauración de respaldos](docs/guia-respaldos.md)
 
 Este es el repositorio del firmware embebido. La web y la API están en el repositorio [CimaInvernadero](https://github.com/ClubTECLA/CimaInvernadero).
 
@@ -20,6 +22,30 @@ El sistema actual reutiliza parte de la experiencia y componentes del proyecto o
 
 ## Alcance de este repositorio
 Aquí se mantienen los proyectos ESP-IDF de nodos y gateway, el protocolo de radio, las pruebas de módulos y la documentación embebida. La interfaz, la API y las consultas web se trabajan en [CimaInvernadero](https://github.com/ClubTECLA/CimaInvernadero). Para distinguir código presente de funciones probadas en hardware, usa el [estado del candidato](firmware/STATUS_CANDIDATO.md).
+
+## Recursos visuales y documentación
+
+Los diagramas muestran la asignación de referencia del firmware; no sustituyen la inspección del cableado de cada placa.
+
+### Pinouts
+
+![Pinout de referencia de Nodo 1 y Nodo 3: ESP32-C3, divisor en GPIO0 y DHT22 en GPIO4](docs/manuales/imagenes/pines-nodo1-y-3.svg)
+
+![Pines de referencia por perfil para Nodo 2 C3 y Nodo 4 WROOM](docs/manuales/imagenes/pines-por-perfil.svg)
+
+### Guías y evidencia
+
+- [Manual de los nodos 1 y 3 C3](docs/manuales/nodo1-y-3-c3.md)
+- [Manual del Nodo 2 C3](docs/manuales/nodo2-c3.md)
+- [Manual del Nodo 4 WROOM y ADS1115](docs/manuales/nodo4-wroom.md)
+- [Configuración de nodos, cadencia inicial y sueño](firmware/nodo/README.md)
+- [Alimentación y cableado](docs/manuales/alimentacion-cableado.md)
+- [Inventario de hardware y límites de las imágenes](docs/manuales/inventario-hardware.md)
+- [Resultado de banco SEN0193 del Nodo 4](Pruebas/Resultados/Nodo4_SEN0193_2026-12-07.md)
+- [Índice de resultados de pruebas](Pruebas/Resultados/README.md): separa corridas actuales de evidencia histórica y respaldos.
+- [Estado comprobado del firmware](firmware/STATUS_CANDIDATO.md)
+- [Catálogo de builds locales](firmware/BUILD_CATALOG.md)
+- [Organización del repositorio](docs/estructura-repositorio.md) · [Índice de respaldos](docs/guia-respaldos.md)
 
 ## Objetivo actual
 Desarrollar una arquitectura distribuida basada principalmente en nodos ESP32 instalados en diferentes zonas del invernadero. Cada nodo deberá adquirir información de los sensores conectados, identificar el origen de las mediciones y transmitirlas hacia un dispositivo central.

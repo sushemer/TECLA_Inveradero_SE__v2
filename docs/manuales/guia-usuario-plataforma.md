@@ -1,8 +1,8 @@
 # Guía de usuario de la plataforma web
 
-**Corte de referencia:** 12 de diciembre de 2026.  
+**Corte de referencia:** 14 de diciembre de 2026.  
 **Audiencia:** alumnado, responsable del invernadero y persona administradora de inventario.  
-**Estado:** guía contrastada con el checkout local `CimaInvernadero`, rama `test`, y el repositorio firmware. Se reportó build web y 16 suites/71 pruebas frontend aprobadas en entorno aislado; el test de `GatewayAdmin` presente en el checkout conserva un texto de estado anterior, por lo que falta identificar el snapshot probado. No se verificó una sesión ni la versión desplegada.
+**Estado:** guía contrastada con el checkout local `CimaInvernadero`, rama `test`, y el repositorio firmware. El informe local del 12-dic reporta 16 suites/71 pruebas frontend y build web exitosos en entorno aislado; el informe del 13-dic registra 16/16 pruebas de UI Gateway para su propia corrida. No equivalen a prueba del sitio desplegado. No se inició sesión autenticada durante esta auditoría.
 
 ## 1. Acceso y perfiles
 
@@ -22,7 +22,7 @@ La separación por perfiles es una organización de manuales, no una barrera de 
 
 1. Inicia sesión con la cuenta asignada.
 2. Abre Inicio o Plano si aparece en la navegación. Comprueba que la ubicación/zona seleccionada sea la que buscas.
-3. Selecciona el nodo y compara nombre/ID, estado administrativo, estado de comunicación y hora de último reporte. En **Configuración → Gateways → Nodos vinculados** también puedes revisar **Estado solicitado**, **Último estado confirmado por el nodo** y la etiqueta de sincronización descrita en la sección 5.
+3. Selecciona el nodo y compara nombre/ID, estado mostrado, estado de comunicación y hora de último reporte. En **Configuración → Gateways → Nodos vinculados** la revisión local muestra **Estado del nodo** junto con dos etiquetas de sincronización (gateway y revisiones reportadas por el nodo). Esa vista no demuestra que el estado del nodo sea el último modo confirmado físicamente; consulta la sección 5.
 4. Abre Lecturas o Historial para revisar variable, valor, unidad, sensor, nodo y hora. Una lectura de humedad del sustrato expresada en porcentaje es una estimación SEN0193; no es porcentaje de carga de batería ni humedad volumétrica calibrada.
 5. Si el nodo está en deep sleep, permite que llegue su siguiente ventana prevista. La web no despierta el nodo.
 
@@ -61,7 +61,7 @@ La ubicación física del gateway se mantiene aparte. Cambiarla no mueve los nod
 4. **Sensor:** identifica la instancia física de sensor y asígnala al nodo con sensor_id, slot/sensor_firmware_id y canal físico. Un sensor retirado no debe volver a asignarse como operativo.
 5. **Revisiones:** confirma estado del manifiesto/sincronización y que el nodo reporte las revisiones esperadas después de su ventana de conexión.
 
-La revisión local de CimaInvernadero sí incluye campos para sensor SQL, ID de firmware y canal. Guardarlos confirma el registro solicitado en la plataforma; no comprueba el cableado ni significa que el gateway y el nodo hayan recibido el mapping. Consulta los estados de confirmación de abajo y el [contrato local de CimaInvernadero](../../../CimaInvernadero/docs/API_GATEWAY_V1.md). La copia pública de rama `test` puede diferir y no identifica el despliegue.
+La revisión local de CimaInvernadero sí incluye campos para sensor SQL, ID de firmware y canal. Guardarlos confirma el registro solicitado en la plataforma; no comprueba el cableado ni significa que el gateway y el nodo hayan recibido el mapping. Consulta los estados de confirmación de abajo y el [contrato local de CimaInvernadero](https://github.com/ClubTECLA/CimaInvernadero/blob/test/docs/API_GATEWAY_V1.md). La copia pública de rama `test` puede diferir y no identifica el despliegue.
 
 ### Configuración del nodo y del gateway
 
@@ -69,23 +69,25 @@ En **Configuración → Gateways → Nodos vinculados**, **Lectura ambiental cad
 
 ### 5. Seguir la confirmación de la configuración
 
-Lee primero **Estado solicitado** y **Último estado confirmado por el nodo**; después revisa la etiqueta de sincronización:
+En el checkout local revisado, la fila muestra **Estado del nodo**, la confirmación del gateway, el estado de revisiones del nodo y, si existe, la fecha **Gateway confirmó**. Los rótulos observados en el código son:
 
 | Etiqueta en la interfaz | Qué significa | Qué puedes concluir |
 |---|---|---|
-| **Pendiente de confirmación de recepción del gateway** | La plataforma tiene el estado solicitado, pero aún no registró el acuse del C5 para ese par de revisiones. | Guardar en web o recibir HTTP 200 de `GET /manifest` no confirma que el gateway haya guardado/activado el manifiesto. |
-| **Gateway recibió y guardó el cambio; falta confirmación del nodo** | El C5 validó el snapshot vigente, lo guardó en NVS, lo activó y la API aceptó su `POST /manifest/ack`. El nodo aún no reportó ambas revisiones nuevas. | El gateway confirmó su copia; el nodo puede conservar todavía la revisión anterior. |
-| **Configuración confirmada por el nodo** | Los hashes `manifest_revision_applied` y `assignment_revision_applied` que el C5 reportó en el heartbeat coinciden con ambas revisiones deseadas. | El firmware del nodo informó que aplicó ese manifiesto. No confirma una lectura reciente, la calibración ni el accionamiento de un componente físico. |
-| **Cambio pendiente: el gateway conserva una configuración anterior** | Hay un acuse del C5, pero corresponde a una revisión previa a la deseada. | El gateway aún no confirmó el snapshot nuevo. |
+| **Sin confirmación del gateway** | La plataforma aún no registra un acuse C5 para la revisión vigente. | Guardar en web o recibir HTTP 200 de `GET /manifest` no confirma que el gateway haya guardado/activado el manifiesto. |
+| **Gateway recibió la configuración vigente** | La API registró el acuse autenticado del C5 para la revisión vigente, después de que el C5 descargó, validó, guardó en NVS y activó el manifiesto. | El gateway confirmó su copia; esto no demuestra que los nodos ya la aplicaron. |
+| **Gateway tiene una configuración anterior** | El acuse registrado corresponde a una revisión previa a la solicitada. | La configuración vigente aún no está confirmada por el gateway. |
+| **El nodo reporta las revisiones actuales** | En heartbeat el C5 reportó los hashes `manifest_revision_applied` y `assignment_revision_applied` que coinciden con los deseados. | El firmware informó que aplicó esas revisiones; no confirma una lectura reciente, calibración ni accionamiento físico. |
+| **El nodo reporta revisiones anteriores** | Los hashes informados no coinciden con las revisiones deseadas actuales. | El nodo todavía reporta una configuración anterior. |
+| **El nodo aún no reporta sus revisiones** | No hay hashes actuales del nodo para comparar, o no se recibieron. | No concluyas aplicación ni rollback. |
 | **Vínculo revocado** | La asignación está revocada. | No significa que una placa se haya apagado o haya perdido alimentación. |
 
-Mientras haya una etapa pendiente, la interfaz conserva **Último estado confirmado por el nodo** y muestra aparte **Estado solicitado** y la etapa de sincronización. No interpretes el valor solicitado como aplicado ni como rollback. Si falta la confirmación, queda indeterminado si el nodo alcanzó a recibir la revisión nueva.
+**Límite de la vista actual:** `Estado del nodo` procede del campo `dispositivo.estado`; la consulta local inspeccionada no devuelve `effective_mode` y el componente no muestra un “último modo confirmado” separado. Por tanto, no uses esa etiqueta como prueba del modo físico reciente. La presentación separada del estado solicitado y el último modo confirmado debe verificarse en la versión desplegada y queda como pendiente funcional/documental. Mientras falta un acuse, tampoco se puede concluir rollback ni aplicación.
 
 Flujo: guardar en web crea el estado deseado → C5 consulta y valida el manifiesto → lo escribe en NVS y activa → C5 envía `POST /api/gateway/v1/manifest/ack` → el nodo recibe por ESP-NOW, valida, persiste y envía `MANIFEST_ACK` → en el siguiente heartbeat el C5 informa los hashes aplicados → la plataforma compara ambos pares de hashes. Un HTTP 200 de `GET /manifest` solo acredita respuesta HTTP. `MANIFEST_ACK` confirma el manifiesto, no una orden `COMMAND_CONFIG`.
 
 **Actuadores:** el manifiesto actual no los incluye ni confirma su accionamiento. Guardar una regla, tarea o estado en web no demuestra que una bomba, válvula o relé haya recibido una orden o cambiado físicamente.
 
-La rama local `CimaInvernadero` contiene el contrato y las etiquetas de interfaz para este flujo, pero no se verificaron el sitio desplegado ni un recorrido en placa con hashes. Véanse [API_GATEWAY_V1.md](../../../CimaInvernadero/docs/API_GATEWAY_V1.md) y [plataforma-web-api.md](../../../CimaInvernadero/docs/manuales/plataforma-web-api.md) en los checkouts locales.
+El contrato y la documentación del frontend se mantienen en el repositorio separado de la plataforma. Los enlaces describen código; no prueban por sí solos el sitio desplegado ni la recepción en una placa.
 
 No confundas estas confirmaciones con el resultado individual de una lectura API: `accepted` = fila nueva, `duplicate` = ya procesada, `rejected` = no insertada. Un HTTP 2xx general o LED del C5 no confirma cada lectura.
 
@@ -107,4 +109,4 @@ Para el Nodo 4, revisa la [cronología de pruebas](manual-evaluacion-sistema.md#
 - [Manual de evaluación integrado](manual-evaluacion-sistema.md).
 - Taller 7: [actividad de consulta de lecturas](../Talleres/Taller_7/imgs/Diagrama_2_Actividad_Consulta_Lecturas.png), [secuencia del caso](../Talleres/Taller_7/imgs/Diagrama_4_Secuencia_Completa.png) y [registro de dispositivo](../Talleres/Taller_7/imgs/Diagrama_3_Registrar_Dispositivo.png). Son diagramas de taller, no capturas de la aplicación actual.
 
-La versión local de UI/backend y los textos de estado se encontraron en el checkout hermano `CimaInvernadero` (rama local `test`, con cambios sin publicar). El resumen de verificación local reporta pruebas frontend y build web exitosos en carpeta temporal; no se encontró el log/hash ni se verificó que el snapshot probado coincida con el `GatewayAdmin.test.js` actual. La URL de producción, pantallas reales y permisos desplegados no se verificaron. Esta guía explica el código/modelo local y no certifica que esa versión esté publicada.
+La versión local de UI/backend y los textos de estado se encontraron en el checkout hermano `CimaInvernadero` (rama local `test`, con cambios sin publicar). El informe del 13-dic registra una observación de Monitorin de las etiquetas de gateway y nodo; también registra que el panel local del C5 mostró cero reportes en el arranque posterior. No se verificaron sesión, producción, migración/despliegue ni un heartbeat físico reciente posterior al cambio. Esta guía explica el código/modelo local y no certifica que esa versión esté publicada.

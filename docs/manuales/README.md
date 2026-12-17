@@ -51,14 +51,21 @@ La plataforma web/API está en [CimaInvernadero](https://github.com/ClubTECLA/Ci
 
 ## Manual integrado para evaluación
 
-- [Manual de evaluación del sistema](manual-evaluacion-sistema.md): resumen ejecutivo, estados de evidencia, plataforma/API, firmware, ACK, cableado, pruebas reproducibles, límites y pendientes al 12-dic-2026.
+- [Manual de evaluación del sistema](manual-evaluacion-sistema.md): resumen ejecutivo, estados de evidencia, plataforma/API, firmware, ACK, cableado, pruebas reproducibles, límites y pendientes al 14-dic-2026.
 
 
-- [Auditoría documental (12-dic-2026)](auditoria-documental-2026-12-12.md): fuentes, cronología de pruebas, contradicciones y límites.
+- [Auditoría documental (12-dic-2026, addendum 14-dic)](auditoria-documental-2026-12-12.md): fuentes, cronología de pruebas, contradicciones, archivos respaldados y límites.
 
 
 ## Guías prácticas
 
 - [Guía de usuario de la plataforma](guia-usuario-plataforma.md): consulta, estados, inventario y confirmación de cambios.
 - [Procedimiento seguro de pila y reinicio](procedimiento-sustitucion-pila-y-reinicio.md): aislamiento, sustitución, arranque y riesgos de datos.
+
+## Referencias de organización y evidencia
+
+- [Estructura del repositorio](../estructura-repositorio.md): ubicación de firmware, aplicación, resultados y documentación.
+- [Guía de respaldos](../guia-respaldos.md): inventario y alcance de los archivos preservados/archivados.
+- [Catálogo de builds](../../firmware/BUILD_CATALOG.md): perfiles y artefactos de compilación, con límites sobre el flasheo.
+- [Cronología de resultados del Nodo 4](../../Pruebas/Resultados/README.md), incluido el [informe de modos y confirmaciones del 13-dic](../../Pruebas/Resultados/Nodo4_modos_y_confirmaciones_2026-12-13.md).
 

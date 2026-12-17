@@ -1,6 +1,6 @@
 # Manual de evaluación del sistema de monitoreo de invernadero
 
-**Corte documental:** 12 de diciembre de 2026.  
+**Corte documental:** 14 de diciembre de 2026.  
 **Repositorio:** TECLA_Inveradero_SE__v2, rama local test con cambios sin publicar.  
 **Alcance:** guía integrada para explicar arquitectura, operación y evidencia. No es certificado de instalación ni validación metrológica.
 
@@ -8,7 +8,7 @@
 
 El sistema separa sensores y nodos ESP32, un gateway ESP32-C5, una API/base de datos y una aplicación web. El firmware candidato contiene módulos para adquirir lecturas, gestionar modos, dormir/despertar, intercambiar mensajes por ESP-NOW y comunicarse por HTTP desde el C5. La presencia de código no demuestra que una opción esté en el binario, que ese binario esté grabado en una unidad ni que una lectura sea correcta.
 
-La evidencia más completa disponible a la fecha es una prueba de banco del 11-dic-2026: Nodo 4 ESP32-WROOM, despierto y con periodo de prueba de 30 s, envió SEN0193 A0 al C5; se observaron 11 ciclos consecutivos y nuevas lecturas porcentuales en Railway. La cola del C5 permaneció en cero y no se observaron descartes. El informe cuestiona la calibración porque la sonda descrita como seca elevó su porcentaje de 0 a aproximadamente 4.29 %. No se verificaron visualmente los datos en el dashboard, otros canales/nodos, órdenes físicas ni sueño profundo. La batería no produjo porcentaje válido.
+La evidencia de telemetría persistida más completa sigue siendo una prueba de banco del 11-dic-2026: Nodo 4 ESP32-WROOM, despierto y con periodo de prueba de 30 s, envió SEN0193 A0 al C5; se observaron 11 ciclos consecutivos y nuevas lecturas porcentuales en Railway. La cola del C5 permaneció en cero y no se observaron descartes. El informe cuestiona la calibración porque la sonda descrita como seca elevó su porcentaje de 0 a aproximadamente 4.29 %. El 13-dic el panel local volvió a recibir A0/A3 y la web mostró el acuse del gateway y revisiones actuales del nodo, pero no hubo telemetría nueva después del arranque actual del C5; por eso la cadena estable de telemetría/modos sigue abierta. La batería no produjo porcentaje válido.
 
 Por tanto, el resultado es **integración física parcial hasta persistencia en API**, no liberación del sistema completo ni prueba agronómica. En una verificación local posterior del 12-dic se reportaron pruebas unitarias/API y frontend aprobadas, build web y build aislado del C5; esos resultados no agregan evidencia de despliegue o placas. Véanse [estado del candidato](../../firmware/STATUS_CANDIDATO.md) y el [informe del 11-dic](../../Pruebas/Resultados/Nodo4_C5_API_2026-12-11.md).
 
@@ -26,10 +26,11 @@ Los estados son acumulativos solo para la misma combinación de código, configu
 
 ## Fuentes y navegación
 
-- [Auditoría documental (12-dic-2026)](auditoria-documental-2026-12-12.md), [índice de manuales](README.md), [mapa del repositorio](../arquitectura/00-mapa-del-repositorio.md) y [estado del firmware](../../firmware/STATUS_CANDIDATO.md).
+- [Auditoría documental, actualizada al 14-dic-2026](auditoria-documental-2026-12-12.md), [índice de manuales](README.md), [mapa del repositorio](../arquitectura/00-mapa-del-repositorio.md) y [estado del firmware](../../firmware/STATUS_CANDIDATO.md).
 - Manuales por equipo: [administrador técnico](administrador-tecnico.md), [inventario](inventario-hardware.md), [gateway C5](gateway-c5.md), [Nodo 1/3 C3](nodo1-y-3-c3.md), [Nodo 2 C3](nodo2-c3.md), [Nodo 4 WROOM](nodo4-wroom.md), [alimentación y cableado](alimentacion-cableado.md).
 - Software y arquitectura: [software embebido/API](software-embebido-api.md), [arquitectura del firmware](../arquitectura/01-arquitectura-del-firmware.md), [modos/comunicación](../arquitectura/03-modos-operativos-y-comunicacion.md), [identidad/enrolamiento](../arquitectura/04-identidad-enrolamiento-perfiles.md), [protocolo ESP-NOW](../protocolo/03-protocolo-espnow.md).
-- Evidencia: [resultados](../../Pruebas/Resultados/README.md), [pruebas](../pruebas/README.md).
+- Evidencia: [resultados y respaldos](../../Pruebas/Resultados/README.md), [pruebas](../pruebas/README.md), [informe Nodo 4: telemetría, modos y confirmaciones (13-dic)](../../Pruebas/Resultados/Nodo4_modos_y_confirmaciones_2026-12-13.md).
+- Organización: [catálogo de builds](../../firmware/BUILD_CATALOG.md), [estructura del repositorio](../estructura-repositorio.md) y [guía de respaldos](../guia-respaldos.md).
 - Contrato y guía web consultados también en el checkout local hermano `CimaInvernadero/docs/API_GATEWAY_V1.md` y `CimaInvernadero/docs/manuales/plataforma-web-api.md` (rama local `test`, con cambios sin publicar). La [copia pública en GitHub](https://github.com/ClubTECLA/CimaInvernadero/blob/test/docs/API_GATEWAY_V1.md) puede ir detrás del checkout. Ninguna de estas fuentes demuestra qué versión está desplegada.
 
 ## 1. Plataforma web, API y datos
@@ -75,26 +76,27 @@ El contrato publicado describe GET /gateway/v1/manifest, POST /gateway/v1/heartb
 
 Guardar un estado administrativo o una asignación en la web crea el **estado solicitado** en la plataforma. No equivale a que el C5 o el nodo ya hayan cambiado. El flujo de confirmación implementado en los checkouts locales tiene etapas distintas:
 
-1. **Solicitado en la web:** el usuario guarda estado, intervalo o asignación. Esto actualiza el estado deseado/API. No confirma recepción por radio.
-2. **Pendiente de recepción del gateway:** el C5 aún no ha confirmado la revisión vigente. Un `HTTP 200` al `GET /gateway/v1/manifest` solo indica que el servidor contestó. Para confirmar recepción, el C5 valida el manifiesto completo, guarda la copia en NVS, la activa localmente y después envía `POST /api/gateway/v1/manifest/ack` con `manifest_revision` y `assignment_revision`. Un `200` con `gateway_received: true` confirma ese par de hashes; un `409` indica que quedó obsoleto y debe descargarse de nuevo.
-3. **Gateway recibió; falta confirmación del nodo:** el C5 guardó y activó la versión, pero el nodo aún no ha confirmado esos hashes. En su siguiente ventana, el C5 envía la configuración por ESP-NOW. El nodo valida capacidades/valores, guarda el manifiesto en NVS y devuelve `MANIFEST_ACK` correlacionado. El código del C5 refleja las revisiones del nodo al servidor en el siguiente heartbeat.
-4. **Configuración confirmada por el nodo:** la plataforma compara `manifest_revision_applied` y `assignment_revision_applied` reportados en heartbeat con ambas revisiones deseadas. Solo la igualdad de los dos hashes permite mostrar la revisión como confirmada por ese nodo. Esto no confirma una lectura reciente ni la exactitud/calibración de sensores.
+1. **Solicitado en la web:** guardar modo, intervalo o asignación actualiza el registro deseado en la BD. No confirma que el C5 o el nodo lo recibieron.
+2. **`Sin confirmación del gateway`:** el C5 todavía no ha confirmado el manifiesto vigente. HTTP 200 de `GET /api/gateway/v1/manifest` solo confirma la respuesta del servidor. El C5 valida el documento, guarda la copia en NVS, la activa localmente y luego envía `POST /api/gateway/v1/manifest/ack` con `manifest_revision` y `assignment_revision`. Un HTTP 200 con `gateway_received: true` confirma ese par; 409 significa que la revisión quedó obsoleta y debe descargarse de nuevo.
+3. **`Gateway recibió la configuración vigente`:** el servidor aceptó el acuse después de guardar/activar la copia C5. No significa que el nodo haya recibido la nueva revisión. `Gateway tiene una configuración anterior` indica que el acuse registrado no coincide con el manifiesto deseado.
+4. **`El nodo aún no reporta sus revisiones` / `El nodo reporta revisiones anteriores` / `El nodo reporta las revisiones actuales`:** el nodo recibe `MANIFEST_CONFIG` por ESP-NOW, valida y guarda en NVS; luego devuelve `MANIFEST_ACK`. En el siguiente heartbeat reporta `manifest_revision_applied` y `assignment_revision_applied`. La web calcula si ambos hashes están ausentes, difieren o coinciden con los deseados. Coincidencia confirma revisiones reportadas, no una lectura nueva ni exactitud/calibración.
 
-Mientras exista una etapa pendiente, la interfaz debe mantener visible el **último estado confirmado por el nodo** y mostrar por separado el nuevo **estado solicitado** y la etapa de sincronización. No debe fingir que revirtió el cambio deseado ni presentarlo como aplicado. Si no llega confirmación, la ausencia de ACK no determina por sí sola si la nueva configuración alcanzó físicamente al nodo: se conserva el último estado confirmado y se indica pendiente/sin confirmación.
+La pantalla Gateway muestra `Estado del nodo` y, aparte, el acuse del gateway y el resultado de hashes del nodo. En el checkout revisado, `Estado del nodo` procede del campo web `dispositivo.estado`; la consulta de asignaciones no devuelve `effective_mode` de presencia y el componente no lo muestra. Por tanto, no lo describas como el último modo físicamente confirmado. Mientras esté pendiente, la instrucción de producto debe conservar el último modo confirmado y mostrar el nuevo modo solicitado aparte; esa presentación no queda demostrada por el código de esta vista. La falta de confirmación tampoco demuestra rollback ni aplicación.
 
 El manifiesto actual describe nodos, estados, intervalos y asignaciones de sensores. No incluye una salida/actuador físico ni confirma que una bomba, válvula o relé haya actuado. La existencia de reglas/tareas de actuador en la web no prueba un vínculo ni accionamiento eléctrico.
 
-**Nivel de evidencia de este cierre:** el flujo aparece en el código local API/backend, frontend, C5 y nodo. Al 12-dic-2026 se reportaron 22 pruebas API aprobadas y 1 prueba de integración con BD omitida por requerir una BD temporal; en frontend, 16 suites/71 pruebas aprobadas y compilación web exitosa en directorio temporal aislado; el firmware C5 compiló en build aislado. No se reportó compilación del nodo en esta verificación. La carpeta del repositorio no contiene logs/hashes de esos entornos temporales para asociar los resultados a un commit reproducible. Además, el archivo `CimaInvernadero/frontend/src/components/Configuracion/GatewayAdmin.test.js` presente en el checkout todavía espera el texto anterior “Esperando confirmación del nodo”; no coincide con la nueva etiqueta de código y debe reconciliarse con el snapshot que produjo el pase de suites. No se encontró evidencia de flasheo de placas, intercambio físico de `MANIFEST_ACK`/heartbeat con hashes ni prueba de estos estados en un sitio web desplegado. Por tanto, hay **código implementado y verificación local reportada**, pero no despliegue ni confirmación física; registra el commit/configuración y conserva el log al repetir la prueba de UI.
+**Nivel de evidencia:** API/backend, frontend, C5 y nodo tienen código local para el flujo. La web de Monitorin mostró el 13-dic los textos “Gateway recibió la configuración vigente” y “El nodo reporta las revisiones actuales”; el panel local del C5 no mostró un reporte del Nodo 4 en ese arranque. Esa vista no demuestra un heartbeat reciente posterior al cambio ni una cadena física estable. No se verificó el despliegue/migración de la revisión actual en Railway ni un HTTP 200 de acuse recibido físicamente del C5.
 
-### Verificación local comunicada al 12-dic-2026
+### Verificaciones locales y observación web/panel al 13-dic-2026
 
 | Parte | Resultado reportado | Límite de evidencia |
 |---|---|---|
-| API/backend | 22 pruebas aprobadas. 1 integración que requiere BD temporal quedó omitida. | No acredita ejecución contra Railway/producción, ni sustituye la integración omitida. El resultado se recibió como resumen de verificación; no hay log adjunto en los repositorios. |
-| Frontend | 16 suites, 71 pruebas aprobadas; build web exitoso en una carpeta temporal aislada. | El build demuestra compilación de ese snapshot, no publicación. En el checkout actual, `GatewayAdmin.test.js` aún espera “Esperando confirmación del nodo”, texto distinto de la etiqueta actual. Identificar qué snapshot cubrió el resultado antes de atribuirlo a esta revisión exacta. |
-| Firmware C5 | Compilación exitosa en build aislado. | Sin flasheo; el resultado no valida radio, NVS, HTTP real, ni una placa. No se encontró el log/hash del build en el checkout. |
-| Firmware nodo | Sin compilación reportada en este resumen. | No afirmar compilado para esta revisión. |
-| Despliegue y enlace físico | No se desplegó ni flasheó C5/nodos; no se probó la cadena completa en esta actualización. | El ciclo solicitado → acuse C5 → MANIFEST_ACK → hashes en heartbeat se mantiene como código/documentación local. |
+| API/frontend/build, 12-dic | 22 pruebas API aprobadas, 1 integración omitida por BD temporal; 16 suites/71 pruebas frontend aprobadas; build web y build C5 exitosos en carpetas aisladas. | Resultados locales reportados; no despliegue ni placas. |
+| Simulación backend/UI, 13-dic | 11/11 pruebas backend de ACK/hash; 1/1 integración API+MySQL en BD temporal; pruebas UI Gateway 16/16; host manifest/mode/command tests PASS según el informe fechado. | Simulan contrato; no ejecutan Railway, radio, NVS físico ni nodos. Son corridas distintas del recuento frontend 16 suites/71 de 12-dic. |
+| Panel local C5, 13-dic | Recibió en ese arranque telemetría de A0=0.00 % y A3=61.83 %; A1 fue lectura inválida (3247.25 mV diagnóstico), A2 se mostró desconectado (9.38 mV), batería 454 mV sin %. | No es calibración; el texto “desconectado” es clasificación del firmware/panel, no inspección eléctrica. |
+| Página Monitorin, 13-dic 05:25 | Tras guardar nodo OPERATIVO, mostró “Gateway recibió la configuración vigente” y “El nodo reporta las revisiones actuales”. | El panel C5 mostró 0 reportes en ese arranque y no registró heartbeat/lectura nuevos después del cambio; hashes visibles no cierran telemetría física reciente ni prueban el modo real post-cambio. |
+| Deep sleep/consumo | No se reinició ni probó sueño en el Nodo 4 durante esta revisión. | La configuración de perfil no demuestra flasheo, autonomía ni consumo real. |
+| Despliegue y flasheo | No se desplegó/flasheó C5 o nodos en esta limpieza. | La integración completa web→API→C5→ESP-NOW→nodo→C5→API queda pendiente. |
 
 ### Diferencia de contrato que requiere conciliación
 
@@ -131,7 +133,18 @@ ESP-NOW necesita MAC/canal compatibles. Wi-Fi del C5 ofrece AP local y, con conf
 | EN MANTENIMIENTO | Omite envío productivo; puede reunir diagnóstico local bajo reglas de gateway/manifiesto. | Mantiene oportunidad de gestión. | Código/política host documentados; falta cambio físico/visual. |
 | INACTIVO | Sin muestreo productivo; puede reportar estado/batería y consultar gestión. | No significa apagado ni fuente desconectada. | Falta prueba física de modo y retorno. |
 
-En software existen gestión periódica, wake y reintentos; deep sleep reinicia la ejecución y pierde radio. La política candidata relaciona batería válida con intervalos base: >50 % = 600 s, >25–50 % = 1200 s, >10–25 % = 2400 s y 0–10 % = 3600 s. Si falta un porcentaje válido, conserva la cadencia configurada. La consulta de gestión es un reloj separado y no significa que el nodo dormido pueda recibir radio. El contrato de API y esta política de firmware muestran una diferencia de intervalos que requiere conciliación en la sección web/API. La prueba del 11-dic usó 30 s y desactivó deep sleep: no prueba ahorro, autonomía ni sleep/wake. La política de batería es estimada por software y requiere medir divisor/placa.
+La cadencia inicial de respaldo es **30 s**, no 600 s. Kconfig la usa solo cuando NVS no contiene un intervalo válido. Cuando el nodo recibe una cadencia válida del gateway la persiste en NVS asociada al `firmware_node_id` y la conserva si pierde comunicación; editar Kconfig no cambia una cadencia ya guardada en NVS ni en el sdkconfig de un build. Los intervalos 600/1200/2400/3600 s son escalones de la política de batería del gateway bajo sus condiciones de aplicación, no el arranque por defecto. Si el manifiesto trae el intervalo explícito de prueba menor a 600 s, el gateway lo conserva como tal. La consulta de gestión es un reloj aparte.
+
+Deep sleep es otra opción de configuración, no una consecuencia automática de cadencia o porcentaje. Al dormir se pierde radio y se reinicia la aplicación en el despertar; hace falta prueba de consumo/autonomía en placa antes de afirmar ahorro.
+
+| Configuración local observada al 14-dic | Deep sleep | Jitter de reintento | Cadencia de respaldo | Alcance |
+|---|---|---:|---:|---|
+| `firmware/nodo/sdkconfig.install-node1`, `sdkconfig.install-node2`, `sdkconfig.install-node3` | `y` en los tres | 0 s en los tres | 30 s | Configs actuales guardadas para perfiles C3; no prueban qué binario está instalado en cada placa. |
+| `firmware/nodo/sdkconfig.node4` | Perfil de prueba despierta | No tratar como perfil de instalación | 30 s | Snapshot de prueba del Nodo 4. |
+| `firmware/nodo/config/nodo4-wroom-sen0193.defaults` | `y` | 0 s | 30 s | Preset candidato de instalación; aún no demuestra build/flasheo. |
+| `firmware/nodo/config/nodo4-wroom-sen0193-test.defaults` | Mantener despierto | No aplicar a instalación | 30 s | Perfil de prueba. |
+
+Los `sdkconfig*.old` ya se movieron fuera de la carpeta activa a [firmware/nodo/backups/sdkconfig-antiguos-2026-12-14](../../firmware/nodo/backups/sdkconfig-antiguos-2026-12-14/README.md); sus hashes están en ese índice. También hay snapshots previos bajo `firmware/nodo/config/backups/`; no confundirlos con los archivos actuales de arriba. El [catálogo de builds](../../firmware/BUILD_CATALOG.md) advierte qué artefactos son históricos; no usar solo el nombre de una carpeta como prueba de vigencia.
 
 ### Evidencia de integración del 11-dic
 
@@ -141,7 +154,7 @@ La recepción de anuncios de candidato del 7-dic y la prueba ADS/SEN0193 del mis
 
 ## 3. Pruebas del Nodo 4 (ESP32-WROOM DevKit + ADS1115 + SEN0193 + C5)
 
-La secuencia agrupa los informes ya disponibles y las observaciones que el usuario relató el 12-dic. No representa un único montaje continuo: cambian imagen, configuración, red y cableado. Se distingue informe/log del ensayo, medición indicada por el usuario, pantalla descrita y dato persistido por API.
+La secuencia agrupa los informes y pantallas de distintas fechas, además de observaciones que el usuario relató el 12-dic. No representa un único montaje continuo: cambian imagen, configuración, red y cableado. Se distingue informe/log, medición indicada por el usuario, estado del panel local y dato persistido por API/web.
 
 | Fecha/ensayo | Objetivo | Montaje/firmware | Observación y tipo de evidencia | Qué valida | Qué no valida |
 |---|---|---|---|---|---|
@@ -150,6 +163,7 @@ La secuencia agrupa los informes ya disponibles y las observaciones que el usuar
 | 08-dic, integración | Revisar vínculo/manifest y conectividad central del C5. | Estado de red distinto; C5 sin asociación al hotspot; informe de integración independiente. | GET de manifest autenticado respondió HTTP 200 y describió vínculo SQL↔firmware↔MAC. La página local mostró STA desconectada, registro inválido/cero nodos; tras guardar red contestó 202 y reinició, pero siguió sin conectarse. | El endpoint respondió y el registro central tenía una asignación en ese momento; el C5 aceptó guardar parámetros de red. | La presencia central CURRENT no prueba copia/aplicación local; no se confirmó una lectura nueva, comandos ni ACK APPLIED. |
 | 11-dic, integración continua | Probar Nodo 4→C5→Railway para SEN0193 A0. | Nodo COM4 y C5 COM16; imagen despierta, deep sleep desactivado; cadencia pedida 30 s, observada 30–31 s. | Informe con sondeos/log y consulta API: ventana 5 min 6 s, seq 102–112; IDs de lectura 5641–5651 para sensor SQL 5/A0 en %, cola 0/64, radio_rx_dropped=0, telemetry_evicted=0. Luego seq 125 e ID 5664. RSSI reportada −54 a −51 dBm. | A0 llegó por radio y una lectura porcentual quedó persistida en Railway repetidamente durante esa ventana. | No prueba exactitud de humedad, ACK de aplicación capturado, otros canales, batería, órdenes, modos, sueño, cola offline ni dashboard visual. |
 | 12-dic, revisión de cableado relatada por el usuario | Investigar diferencias entre entradas/sondas observadas. | No hay hoja de corrida consolidada. El usuario relató sondas con cables negro/azul/verde/amarillo, VCC/GND compartidos y movimiento de solo OUT entre A0–A3; 47 kΩ reportado solo en A1 durante esa disposición. También mencionó otro ADS sin alimentación/MCU con GND compartido. | Lecturas de distintas pantallas/ciclos: ~599–610 mV y cálculos 83–88 % en algunos slots, ~0.5 mV en otro y luego ~4.0 V con estado inválido. Medición de multímetro relatada: 2.67 V en A0 y 1.21 V en A2 con sondas secas; después, SEN0193 verde solo en A2 y salida cercana a 4.83 V. No quedó mapa color→canal/placa reproducible. | Aporta indicios de variación entre cableado/ciclos y una condición que requiere revisar nivel eléctrico. | No es caracterización controlada ni confirma correspondencia de color, slot, sensor, pull-down, placa o mV publicados por UART/API. No autoriza a clasificar una entrada como desconectada. |
+| 13-dic, telemetría y confirmación de manifiesto | Contrastar el panel local del C5 y Monitorin durante cambios de modo/configuración. | Informe separado [`Nodo4_modos_y_confirmaciones_2026-12-13.md`](../../Pruebas/Resultados/Nodo4_modos_y_confirmaciones_2026-12-13.md). C5 en canal 11; no se flasheó ni puso Nodo 4 en deep sleep. | Panel C5: A0 0.00 % y A3 61.83 %; A1 3247.25 mV diagnóstico/lectura inválida; A2 9.38 mV/desconectado según clasificación de firmware; batería 454 mV sin %. Monitorin mostró a las 05:25:59 `Gateway recibió la configuración vigente` y `El nodo reporta las revisiones actuales` tras volver a guardar el nodo OPERATIVO. En la observación local posterior se indicó 0 reportes desde ese arranque; valores web A0/A3 eran anteriores al cambio. | Recepción local de A0/A3 en la ventana del panel, presencia en la web de acuse gateway y hashes actuales reportados. Las pruebas host y API/MySQL del informe cubren lógica, no placas. | No prueba un heartbeat nuevo posterior al cambio ni cadena continua C5↔nodo↔API. La pantalla muestra revisiones vigentes, no confirma por sí sola el modo físico más reciente. A1/A2 no son validación eléctrica; valores no calibran sondas. |
 
 ### Detalle del primer ensayo de banco (7-dic)
 
@@ -255,15 +269,15 @@ Registrar hora/zona, placa/revisión, sensores/canal, commit, IDF, target, sdkco
 
 | ID | Procedimiento | Aceptación/evidencia | Estado al corte |
 |---|---|---|---|
-| T01 Perfil/build | Build separado C3, WROOM, C5; registrar Kconfig. | Log/hash por perfil, opciones corresponden a cableado. | Builds históricos; no necesariamente imagen de unidad actual. |
+| T01 Perfil/build | Build separado C3, WROOM, C5; registrar Kconfig. | Log/hash por perfil, opciones corresponden a cableado. | Véase [catálogo](../../firmware/BUILD_CATALOG.md); builds históricos/candidatos no identifican necesariamente la imagen de unidad actual. |
 | T02 Sensores | Leer DHT/VEML/ADS individualmente y variar condición conocida. | Unidad, canal, error/ausencia; un fallo no bloquea otros. | ADS/SEN0193 parcial 07-dic y A0/API 11-dic; DHT/VEML no acreditados en esas imágenes. |
-| T03 Identidad/manifest | Registrar ID/MAC, enlazar explícitamente, reiniciar y comparar revisiones. | Candidato no vincula; manifest válido/revisión coherente tras alta. | Candidato no vinculado 07-dic; manifest reciente según informe 11-dic. |
-| T04 Telemetría E2E | Enviar muestra; inspeccionar cada resultado, BD/API y web autenticada. | accepted con ID central; duplicado controlado; captura de pantalla. | A0 persistida en Railway 11-dic; dashboard visual no verificado. |
+| T03 Identidad/manifest | Registrar ID/MAC, enlazar explícitamente, reiniciar y comparar revisiones. | Candidato no vincula; manifest válido/revisión coherente tras alta. | Candidato no vinculado 07-dic. El informe 13-dic registra etiquetas de acuse gateway y hashes actuales en la página, pero el C5 indicó cero reportes en ese arranque; no se asume heartbeat físico nuevo posterior al cambio. |
+| T04 Telemetría E2E | Enviar muestra; inspeccionar cada resultado, BD/API y web autenticada. | accepted con ID central; duplicado controlado; captura de pantalla. | A0 persistida en Railway y 11 ciclos seguidos el 11-dic. El panel local mostró A0/A3 el 13-dic, pero el C5 indicó cero reportes en el arranque posterior; no demuestra una cadena continua ni actualización fresca del tablero. |
 | T05 ACK | Comparar callback MAC, ACK scope, boot/seq y cola; después revisar POST. | ACK correlacionado y resultado central independiente. | Secuencia/API observadas; ACK aplicación no capturado en UART. |
-| T06 Órdenes/modos | Pending→lease→dispatch→radio→RECEIVED_NODE→APPLIED/rechazo→heartbeat; probar tres modos y retorno. | ID/revisión/modo aplicado coincide. | Pendiente en hardware. |
+| T06 Órdenes/modos | Pending→lease→dispatch→radio→RECEIVED_NODE→APPLIED/rechazo→heartbeat; probar tres modos y retorno. | ID/revisión/modo aplicado coincide. | La web mostró acuse gateway y hashes actuales el 13-dic. Falta evidencia local de heartbeat reciente tras el cambio y verificación de los tres modos, especialmente INACTIVO, en placa. |
 | T07 Reintento/offline | Caer API durante lecturas, recuperar, repetir seq y reiniciar C5. | Medir descartes/duplicados y límite RAM/NVS. | Lógica host citada; recovery físico pendiente. |
 | T08 Batería | Comparar celda/ADC/divisor con multímetro a varios niveles. | Error dentro de tolerancia acordada previamente; cadencia registrada. | 454 mV y porcentaje inválido; comparación pendiente. |
-| T09 Sueño | Habilitar deep sleep, medir wake, radio y próxima lectura/consumo. | Ventana y secuencia coherentes, consumo registrado. | Imagen 11-dic despierta. |
+| T09 Sueño | Habilitar deep sleep, medir wake, radio y próxima lectura/consumo. | Ventana y secuencia coherentes, consumo registrado. | Imagen Nodo 4 del 11-dic despierta. Hay perfiles de configuración con sueño activo para C3 y un preset candidato Node4, pero no acreditan build, flasheo ni autonomía; `sdkconfig.node4` es perfil de prueba despierta. |
 | T10 Canales SEN0193 | Medir vacío/seco/mojado con 47 kΩ físico instalado por canal. | Separación repetible y calibración individual; inválidos no producen %. | No hay mapa final del pull-down: el usuario reportó uno solo en A1 durante una disposición de prueba; A2 no resuelto. |
 | T11 Wi-Fi/offline | Retirar/recuperar router; observar AP, reintentos, NVS y POST posterior. | Recuperación documentada sin reset manual; registrar pérdidas. | C5 sin asociación en prueba 07-dic; E2E recuperación pendiente. |
 | T12 Armado/3D | Inspeccionar caja y cable; medir cotas y si hay CAD documentar material/parámetros. | Fotos actuales y medidas; criterio ambiental explícito. | Sin archivos CAD 3D ni fotos actuales identificables. |
@@ -278,20 +292,22 @@ Hay diagramas de arquitectura/comunicación, pinouts SVG y composición de alime
 
 ## 9. Pendientes y riesgos de evaluación
 
-1. Conciliar el rango de sample_interval_s entre firmware, backend local, contrato web y despliegue.
-2. Resolver mapping sensor_id/slot/canal desde UI hasta BD, manifest, trama y POST; probar más de un canal.
+1. Verificar en web y placa qué cadencia está aplicada, resolver diferencia observada entre el intervalo web y la cadencia C5/NVS, y cotejar el rango entre firmware, backend y despliegue. La configuración Kconfig de 30 s solo es respaldo si NVS no tiene valor válido.
+2. Seguir sensor_id/slot/canal desde UI hasta BD, manifiesto, trama y POST; validar el canal contra cableado final y probar más de un canal. La UI local incluye los campos, pero el cableado y el flujo físico siguen pendientes.
 3. Recalibrar A0; investigar deriva en seco de 0→4.29 %; instalar y verificar pull-down A0–A3. No usar % para riego.
 4. Medir divisor/batería con multímetro, identificar química real, validar cadencia/consumo.
-5. Probar órdenes/ACK y tres modos en placa, con pérdida radio y despertar.
+5. Completar órdenes/ACK en placa y probar los tres modos, retorno y pérdida de radio; capturar heartbeat fresco posterior a la aplicación. El estado solicitado mostrado por la UI no es evidencia del modo efectivo.
 6. Probar sleep/wake, pérdida/reconexión Wi-Fi y reinicio C5 para confirmar RAM/NVS.
 7. Validar nodos 1/2/3 y DHT22/VEML7700 en placas, builds y cableado reales.
-8. Revalidar dashboard autenticado y registrar versión, nodos, lecturas/historial y estados visibles.
+8. Revalidar dashboard autenticado y registrar versión, nodos, lecturas/historial y estados visibles; separar estado solicitado del último `effective_mode` confirmado, que la vista local `GatewayAdmin` revisada no muestra hoy.
 9. Inspeccionar CAT5, protección ambiental, alivio de tensión, batería, regulador, caja y polaridad.
 10. Agregar CAD 3D y medidas si existen fuera del repositorio; no inferir parámetros de impresión.
 
 ## Fuentes y límites de auditoría
 
-Corte 12-dic-2026: README y documentación local; manuales, arquitectura/protocolo, estado candidato; código/Kconfig/headers de nodo, gateway y protocolo; informes 7, 8 y 11-dic; guías de pruebas/medición; archivos de Circuito/ e imágenes; y contrato API publicado de CimaInvernadero rama test. No se encontró AGENTS.md rastreable, checkout local de CimaInvernadero, sesión web, despliegue inspeccionado, fotos de hardware actual, CAD 3D/perfil de impresión ni medición adicional durante esta tarea.
+Corte 14-dic-2026: README e índices; manuales; arquitectura/protocolo; código, Kconfig y headers de nodo/gateway; informes de pruebas 7, 8, 11 y 13-dic; configuración/presets y catálogo de builds; archivos Circuito/ e imágenes; guía de respaldos y archivos hash de archivo; y checkout local de CimaInvernadero rama `test`, incluidos la vista Gateway, backend y pruebas. El README principal ahora indexa recursos visuales y documentos; sus SVG son referencias de firmware y no evidencia del cableado real. El usuario reportó una revisión de 86 Markdown con cero enlaces rotos y corrección de dos rutas. `API_GATEWAY_V1` está en `origin/test` y el README frontend en `origin/main`; no se trató esa presencia remota como despliegue.
+
+Los cuatro archivos DESKTOP-BS27THB se retiraron del checkout después de comparar SHA-256 con una copia externa intacta; la ruta y el índice constan en [guía de respaldos](../../docs/guia-respaldos.md). Cinco `sdkconfig*.old` y tres snapshots previos del informe de Nodo 4 se archivaron con hashes en sus respectivos índices; los snapshots están en [respaldos de resultados](../../Pruebas/Resultados/respaldos/2026-12-13/README.md). Builds y respaldos se conservaron. Esta actualización documental no ejecutó pruebas, compilaciones ni flasheos. No se inspeccionó hardware actual, CAD/perfil de impresión, sesión autenticada o despliegue vivo; para los límites de la observación del 13-dic, véase [el informe Nodo 4](../../Pruebas/Resultados/Nodo4_modos_y_confirmaciones_2026-12-13.md).
 
 
 
