@@ -1012,6 +1012,9 @@ static esp_err_t nodes_handler(httpd_req_t *request)
         add_rssi_to_json(node, i, now_us);
         add_report_to_json(node, &s_node_reports[i], now_us);
         add_battery_report_to_json(node, &s_node_battery_reports[i], now_us);
+        // CORRIENTE_DIRECTA en el manifiesto: la página muestra la fuente, no la batería.
+        cJSON_AddBoolToObject(node, "fixed_power",
+            s_manifest_node_valid[i] && s_manifest_nodes[i].fixed_power);
         add_capabilities_to_json(node, i, now_us);
         add_manifest_inventory_to_json(node, i);
         add_management_to_json(node, &s_node_management[i], now_us);
