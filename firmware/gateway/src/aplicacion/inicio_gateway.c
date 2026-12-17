@@ -2496,19 +2496,20 @@ static uint32_t gateway_next_wake_interval_seconds(
     // de gestión enviada al nodo, aunque el manifiesto central indique 600 s.
     if (effective_mode == 1U) return 30U;
 #endif
+    // La cadencia la decide la configuración local del gateway (página local):
+    // el intervalo del nivel de batería tal cual, o el de corriente directa.
+    // El sample_interval_s del manifiesto ya no la determina. Se aplica igual en
+    // modo operativo y en gestión, para no imponer 600 s si se configuró menos.
+    (void)configuration;
+    (void)effective_mode;
     tecla_battery_cadence_config_t cadence_config = {0};
     if (tecla_gateway_local_server_get_battery_cadence_config(&cadence_config) != ESP_OK)
         tecla_battery_cadence_get_default_config(&cadence_config);
-    tecla_battery_cadence_plan_t plan = {0};
-    /* Con alimentación fija se usa el intervalo de la ficha tal cual, como cuando
-     * el nodo no tiene una lectura válida de batería. */
-    const bool battery_valid = !fixed_power && battery_percent <= 100U;
-    if (!tecla_battery_cadence_plan_with_config(effective_mode == 1U,
-            configuration->sample_interval_s,
-            configuration->management_poll_interval_s,
-            battery_valid, (float)battery_percent, &cadence_config, &plan))
-        return 30U;
-    return plan.next_wake_interval_seconds;
+    uint32_t interval_seconds = 0U;
+    if (!tecla_battery_cadence_local_interval(&cadence_config, fixed_power,
+            battery_percent <= 100U, (float)battery_percent, &interval_seconds))
+        return 600U;
+    return interval_seconds;
 }
 
 static bool gateway_command_finish_management_wake(

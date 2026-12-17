@@ -19,6 +19,7 @@
 #include "url_api_gateway.h"
 #include "configuracion_red_gateway.h"
 #include "battery_cadence.h"
+#include "nvs.h"
 
 #define TECLA_MANAGEMENT_ACK_TIMEOUT_US UINT64_C(5000000)
 #define TECLA_NETWORK_CONFIG_BODY_MAX 768U
@@ -400,6 +401,72 @@ static bool json_uint32(cJSON *object, const char *name, uint32_t *value_out)
     return true;
 }
 
+#define CADENCE_NVS_NAMESPACE "gw_cadence"
+#define CADENCE_NVS_KEY "cfg_v1"
+#define CADENCE_NVS_RECORD_SIZE 24U
+
+// Registro: versión(1) umbrales alto/medio/bajo(3) intervalos alta/media/baja/
+// crítica/corriente directa (5 x uint32 LE) = 24 bytes.
+static esp_err_t cadence_config_nvs_load(tecla_battery_cadence_config_t *config_out)
+{
+    nvs_handle_t handle;
+    esp_err_t err = nvs_open(CADENCE_NVS_NAMESPACE, NVS_READONLY, &handle);
+    if (err != ESP_OK) return err;
+    uint8_t record[CADENCE_NVS_RECORD_SIZE] = {0};
+    size_t length = sizeof(record);
+    err = nvs_get_blob(handle, CADENCE_NVS_KEY, record, &length);
+    nvs_close(handle);
+    if (err != ESP_OK) return err;
+    if (length != CADENCE_NVS_RECORD_SIZE || record[0] != 1U) return ESP_ERR_INVALID_VERSION;
+    uint32_t values[5];
+    for (size_t i = 0U; i < 5U; ++i) {
+        const uint8_t *v = record + 4U + (i * 4U);
+        values[i] = (uint32_t)v[0] | ((uint32_t)v[1] << 8) |
+            ((uint32_t)v[2] << 16) | ((uint32_t)v[3] << 24);
+    }
+    const tecla_battery_cadence_config_t loaded = {
+        .high_threshold_percent = record[1],
+        .mid_threshold_percent = record[2],
+        .low_threshold_percent = record[3],
+        .high_interval_seconds = values[0],
+        .mid_interval_seconds = values[1],
+        .low_interval_seconds = values[2],
+        .critical_interval_seconds = values[3],
+        .fixed_power_interval_seconds = values[4],
+    };
+    if (!tecla_battery_cadence_config_valid(&loaded)) return ESP_ERR_INVALID_STATE;
+    *config_out = loaded;
+    return ESP_OK;
+}
+
+static esp_err_t cadence_config_nvs_save(const tecla_battery_cadence_config_t *config)
+{
+    uint8_t record[CADENCE_NVS_RECORD_SIZE] = {0};
+    record[0] = 1U;
+    record[1] = config->high_threshold_percent;
+    record[2] = config->mid_threshold_percent;
+    record[3] = config->low_threshold_percent;
+    const uint32_t values[5] = {
+        config->high_interval_seconds, config->mid_interval_seconds,
+        config->low_interval_seconds, config->critical_interval_seconds,
+        config->fixed_power_interval_seconds,
+    };
+    for (size_t i = 0U; i < 5U; ++i) {
+        uint8_t *v = record + 4U + (i * 4U);
+        v[0] = (uint8_t)values[i];
+        v[1] = (uint8_t)(values[i] >> 8);
+        v[2] = (uint8_t)(values[i] >> 16);
+        v[3] = (uint8_t)(values[i] >> 24);
+    }
+    nvs_handle_t handle;
+    esp_err_t err = nvs_open(CADENCE_NVS_NAMESPACE, NVS_READWRITE, &handle);
+    if (err != ESP_OK) return err;
+    err = nvs_set_blob(handle, CADENCE_NVS_KEY, record, sizeof(record));
+    if (err == ESP_OK) err = nvs_commit(handle);
+    nvs_close(handle);
+    return err;
+}
+
 static esp_err_t battery_config_get_handler(httpd_req_t *request)
 {
     tecla_battery_cadence_config_t config = {0};
@@ -417,7 +484,9 @@ static esp_err_t battery_config_get_handler(httpd_req_t *request)
     cJSON_AddNumberToObject(root, "low_interval_seconds", config.low_interval_seconds);
     cJSON_AddNumberToObject(root, "mid_interval_seconds", config.mid_interval_seconds);
     cJSON_AddNumberToObject(root, "high_interval_seconds", config.high_interval_seconds);
-    cJSON_AddStringToObject(root, "persistence", "ram_until_reboot");
+    cJSON_AddNumberToObject(root, "fixed_power_interval_seconds",
+                            config.fixed_power_interval_seconds);
+    cJSON_AddStringToObject(root, "persistence", "nvs");
     char *body = cJSON_PrintUnformatted(root);
     cJSON_Delete(root);
     if (body == NULL) return ESP_ERR_NO_MEM;
@@ -469,7 +538,9 @@ static esp_err_t battery_config_post_handler(httpd_req_t *request)
         json_uint32(root, "critical_interval_seconds", &candidate.critical_interval_seconds) &&
         json_uint32(root, "low_interval_seconds", &candidate.low_interval_seconds) &&
         json_uint32(root, "mid_interval_seconds", &candidate.mid_interval_seconds) &&
-        json_uint32(root, "high_interval_seconds", &candidate.high_interval_seconds);
+        json_uint32(root, "high_interval_seconds", &candidate.high_interval_seconds) &&
+        json_uint32(root, "fixed_power_interval_seconds",
+                    &candidate.fixed_power_interval_seconds);
     cJSON_Delete(root);
     if (!fields_valid || low_threshold > UINT8_MAX || mid_threshold > UINT8_MAX ||
         high_threshold > UINT8_MAX) {
@@ -481,7 +552,7 @@ static esp_err_t battery_config_post_handler(httpd_req_t *request)
     candidate.high_threshold_percent = (uint8_t)high_threshold;
     if (!tecla_battery_cadence_config_valid(&candidate)) {
         httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST,
-            "thresholds must increase; intervals must be 30-86400 seconds and increase as battery falls");
+            "thresholds must increase; intervals must be 30-65535 seconds and increase as battery falls");
         return ESP_ERR_INVALID_ARG;
     }
     if (s_network_mutex == NULL ||
@@ -490,12 +561,25 @@ static esp_err_t battery_config_post_handler(httpd_req_t *request)
         httpd_resp_sendstr(request, "configuration busy");
         return ESP_ERR_TIMEOUT;
     }
+    const esp_err_t save_err = cadence_config_nvs_save(&candidate);
+    if (save_err != ESP_OK) {
+        xSemaphoreGive(s_network_mutex);
+        ESP_LOGE(TAG, "No se pudo guardar la cadencia en NVS (%s)", esp_err_to_name(save_err));
+        httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR, "could not save");
+        return save_err;
+    }
     s_battery_cadence_config = candidate;
     xSemaphoreGive(s_network_mutex);
+    ESP_LOGI(TAG, "Cadencia local guardada: alta %lu s, media %lu s, baja %lu s, crítica %lu s, corriente directa %lu s",
+        (unsigned long)candidate.high_interval_seconds,
+        (unsigned long)candidate.mid_interval_seconds,
+        (unsigned long)candidate.low_interval_seconds,
+        (unsigned long)candidate.critical_interval_seconds,
+        (unsigned long)candidate.fixed_power_interval_seconds);
     httpd_resp_set_type(request, "application/json; charset=utf-8");
     httpd_resp_set_hdr(request, "Cache-Control", "no-store");
     return httpd_resp_sendstr(request,
-        "{\"saved\":true,\"persistence\":\"ram_until_reboot\",\"restart_required\":false}");
+        "{\"saved\":true,\"persistence\":\"nvs\",\"restart_required\":false}");
 }
 
 static void restart_gateway_task(void *arg)
@@ -668,6 +752,28 @@ static uint32_t valid_cadence_or_default(uint32_t seconds)
 #endif
 }
 
+// Copia de la cadencia local tomada antes del mutex de monitoreo (solo la usa
+// el servidor HTTP, que atiende una petición a la vez).
+static tecla_battery_cadence_config_t s_page_cadence_config;
+
+// Cadencia que el gateway indica al nodo, según su configuración local.
+// Debe llamarse con s_monitor_mutex tomado.
+static uint32_t local_cadence_seconds_locked(uint8_t node_index,
+    const tecla_battery_cadence_config_t *config)
+{
+    if (node_index >= TECLA_LOCAL_SERVER_MAX_NODES) return 0U;
+    const bool fixed_power = s_manifest_node_valid[node_index] &&
+        s_manifest_nodes[node_index].fixed_power;
+    const tecla_gateway_local_battery_report_t *battery =
+        &s_node_battery_reports[node_index];
+    const bool battery_valid = battery->valid && battery->battery_percent <= 100U;
+    uint32_t seconds = 0U;
+    if (!tecla_battery_cadence_local_interval(config, fixed_power, battery_valid,
+            battery_valid ? (float)battery->battery_percent : 0.0f, &seconds))
+        return 0U;
+    return seconds;
+}
+
 static uint32_t expected_node_report_interval_seconds(uint8_t node_index,
                                                        bool *uses_management)
 {
@@ -685,6 +791,14 @@ static uint32_t expected_node_report_interval_seconds(uint8_t node_index,
         operational = local_state_is_operational(manifest->administrative_state);
     }
     if (uses_management != NULL) *uses_management = !operational;
+#if !(defined(CONFIG_TECLA_GATEWAY_TEST_FAST_CADENCE_30S) && CONFIG_TECLA_GATEWAY_TEST_FAST_CADENCE_30S)
+    // El gateway decide la cadencia con su configuración local.
+    if (report != NULL || manifest != NULL) {
+        const uint32_t local_seconds =
+            local_cadence_seconds_locked(node_index, &s_page_cadence_config);
+        if (local_seconds != 0U) return local_seconds;
+    }
+#endif
 
     if (operational) {
         if (report != NULL && report->valid && report->sample_interval_s >= 60U)
@@ -964,6 +1078,8 @@ static void add_manifest_inventory_to_json(cJSON *node_json, uint8_t node_index)
 
 static esp_err_t nodes_handler(httpd_req_t *request)
 {
+    if (tecla_gateway_local_server_get_battery_cadence_config(&s_page_cadence_config) != ESP_OK)
+        tecla_battery_cadence_get_default_config(&s_page_cadence_config);
     if (s_monitor_mutex == NULL ||
         xSemaphoreTake(s_monitor_mutex, pdMS_TO_TICKS(100)) != pdTRUE) {
         httpd_resp_set_status(request, "503 Service Unavailable");
@@ -1235,6 +1351,19 @@ esp_err_t tecla_gateway_local_server_start(tecla_rssi_monitor_t *monitor,
     s_local_telemetry_cache = local_telemetry_cache;
     s_network_settings = *network_settings;
     tecla_battery_cadence_get_default_config(&s_battery_cadence_config);
+    {
+        tecla_battery_cadence_config_t stored = {0};
+        const esp_err_t cadence_err = cadence_config_nvs_load(&stored);
+        if (cadence_err == ESP_OK) {
+            s_battery_cadence_config = stored;
+            ESP_LOGI(TAG, "Cadencia local cargada de NVS: alta %lu s, corriente directa %lu s",
+                (unsigned long)stored.high_interval_seconds,
+                (unsigned long)stored.fixed_power_interval_seconds);
+        } else if (cadence_err != ESP_ERR_NVS_NOT_FOUND) {
+            ESP_LOGW(TAG, "Cadencia en NVS no válida (%s); se usan valores por defecto",
+                esp_err_to_name(cadence_err));
+        }
+    }
     s_network_mutex = xSemaphoreCreateMutex();
     if (s_network_mutex == NULL) return ESP_ERR_NO_MEM;
     memset(s_nodes, 0, sizeof(s_nodes));
@@ -1680,18 +1809,14 @@ uint8_t tecla_gateway_local_server_sample_decision_reason(
     return TECLA_WIRE_V3_REASON_NONE;
 #endif
     const tecla_gateway_local_node_report_t *report = &s_node_reports[index];
-    const uint32_t sample_interval_seconds = s_manifest_node_valid[index]
-        ? s_manifest_nodes[index].sample_interval_seconds
-        : (report->valid ? report->sample_interval_s : 600U);
-    const uint32_t management_interval_seconds = s_manifest_node_valid[index]
-        ? s_manifest_nodes[index].management_poll_interval_seconds
-        : sample_interval_seconds;
-    uint32_t interval_seconds = 0U;
-    const bool cadence_valid = tecla_battery_cadence_due_interval_with_config(
-        effective_mode == 1U, sample_interval_seconds,
-        management_interval_seconds, battery_percent <= 100U,
-        (float)battery_percent, &cadence_config, &interval_seconds);
-    if (!cadence_valid) interval_seconds = 600U;
+    (void)battery_percent;
+    // Misma cadencia local que el gateway indica al nodo al responderle.
+    uint32_t interval_seconds = local_cadence_seconds_locked((uint8_t)index, &cadence_config);
+    if (interval_seconds == 0U) interval_seconds = 600U;
+    // Tolerancia para que el despertar programado no quede "antes de tiempo"
+    // por unos segundos de arranque o de reloj.
+    const uint32_t slack_seconds = interval_seconds >= 60U ? 5U : 3U;
+    interval_seconds -= slack_seconds;
 // Los reportes viven en RAM; tras reiniciar, acepta una lectura para renovar la cadencia.
     const bool due = !report->valid || interval_seconds == 0U ||
         now_monotonic_us < report->received_monotonic_us ||
