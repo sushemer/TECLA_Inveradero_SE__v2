@@ -4,6 +4,7 @@ Use este índice para encontrar la fuente correcta antes de editar.
 
 ## Para orientarse
 
+- [Mantenimiento del sistema](mantenimiento/README.md): cómo funciona el firmware y cómo se comunica con la plataforma web.
 - [Recursos visuales y pinouts](../README.md#recursos-visuales-y-documentación): diagramas de referencia y documentación del hardware.
 
 - [Índice de manuales por tarea y perfil](manuales/README.md): elige una ruta de consulta, operación o mantenimiento.
