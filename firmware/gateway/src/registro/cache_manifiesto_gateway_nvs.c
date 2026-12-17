@@ -2,7 +2,10 @@
 
 #include <stdlib.h>
 
+#include "esp_log.h"
 #include "nvs.h"
+
+static const char *TAG = "gw_manifest_nvs";
 
 #define MANIFEST_CACHE_NVS_NAMESPACE "gw_manifest"
 #define MANIFEST_CACHE_NVS_KEY "lkg_v1"
@@ -25,14 +28,18 @@ esp_err_t tecla_gateway_manifest_cache_nvs_load(
         nvs_close(handle);
         return ESP_OK;
     }
+    if (err == ESP_OK && length != TECLA_GATEWAY_MANIFEST_CACHE_SIZE) {
+        // Formato anterior (v1, 3060 bytes): se ignora como si no existiera para
+        // usar el registro ID/MAC; se reemplaza en la siguiente sincronización.
+        ESP_LOGW(TAG, "Copia LKG de formato anterior (%u bytes); se reemplazará al sincronizar",
+                 (unsigned)length);
+        nvs_close(handle);
+        return ESP_OK;
+    }
     *found = true;
     if (err != ESP_OK) {
         nvs_close(handle);
         return err;
-    }
-    if (length != TECLA_GATEWAY_MANIFEST_CACHE_SIZE) {
-        nvs_close(handle);
-        return ESP_ERR_NVS_INVALID_STATE;
     }
     uint8_t *encoded = malloc(TECLA_GATEWAY_MANIFEST_CACHE_SIZE);
     if (encoded == NULL) {
@@ -50,8 +57,10 @@ esp_err_t tecla_gateway_manifest_cache_nvs_load(
     free(encoded);
     if (decode_status == TECLA_GATEWAY_MANIFEST_CACHE_NO_MEMORY)
         return ESP_ERR_NO_MEM;
-    if (decode_status != TECLA_GATEWAY_MANIFEST_CACHE_OK)
+    if (decode_status != TECLA_GATEWAY_MANIFEST_CACHE_OK) {
+        ESP_LOGE(TAG, "Copia LKG rechazada al decodificar (estado %d)", (int)decode_status);
         return ESP_ERR_NVS_INVALID_STATE;
+    }
     return ESP_OK;
 }
 

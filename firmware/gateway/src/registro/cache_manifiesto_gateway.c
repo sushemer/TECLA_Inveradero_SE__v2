@@ -5,7 +5,11 @@
 
 #define CACHE_HEADER_SIZE 76U
 #define CACHE_NODE_SIZE 26U
-#define CACHE_SENSOR_SIZE 34U
+// sensor_id(4) + slot(1) + estado(1) + 8 tipos de dato de 4 bytes = 38.
+// La versión 1 usaba 34 y el código de medición 8 se encimaba con el sensor
+// siguiente, por lo que la copia no se podía leer tras reiniciar.
+#define CACHE_SENSOR_SIZE (6U + (TECLA_GATEWAY_TELEMETRY_MAX_MEASUREMENTS * 4U))
+#define CACHE_FORMAT_VERSION 2U
 #define CACHE_NODE_SENSOR_DATA_SIZE \
     (CACHE_NODE_SIZE + (TECLA_GATEWAY_MANIFEST_CACHE_MAX_SENSORS * CACHE_SENSOR_SIZE))
 #define CACHE_CRC_OFFSET (TECLA_GATEWAY_MANIFEST_CACHE_SIZE - 4U)
@@ -137,7 +141,7 @@ tecla_gateway_manifest_cache_status_t tecla_gateway_manifest_cache_encode(
 
     memset(output, 0, TECLA_GATEWAY_MANIFEST_CACHE_SIZE);
     memcpy(output, "TGMC", 4U);
-    output[4] = 1U;
+    output[4] = CACHE_FORMAT_VERSION;
     output[5] = cache->registry.node_count;
     write_le32(output + 8U, cache->gateway_id);
     memcpy(output + 12U, cache->registry.manifest_revision, 32U);
@@ -180,7 +184,7 @@ tecla_gateway_manifest_cache_status_t tecla_gateway_manifest_cache_decode(
     if (length != TECLA_GATEWAY_MANIFEST_CACHE_SIZE)
         return TECLA_GATEWAY_MANIFEST_CACHE_BAD_FORMAT;
     if (memcmp(data, "TGMC", 4U) != 0) return TECLA_GATEWAY_MANIFEST_CACHE_BAD_FORMAT;
-    if (data[4] != 1U) return TECLA_GATEWAY_MANIFEST_CACHE_BAD_VERSION;
+    if (data[4] != CACHE_FORMAT_VERSION) return TECLA_GATEWAY_MANIFEST_CACHE_BAD_VERSION;
     if (data[5] > TECLA_GATEWAY_MANIFEST_CACHE_MAX_NODES)
         return TECLA_GATEWAY_MANIFEST_CACHE_CAPACITY;
     if (data[6] != 0U || data[7] != 0U)
