@@ -1621,6 +1621,10 @@ static bool manifest_to_registry(const char *json, size_t json_length,
         local_node.firmware_node_id = firmware_node_id;
         local_node.sample_interval_seconds = sample_interval;
         local_node.management_poll_interval_seconds = management_poll_interval;
+        /* Campo opcional: servidores anteriores no lo envían y el nodo se trata como de batería. */
+        cJSON *power = cJSON_GetObjectItemCaseSensitive(node, "tipo_alimentacion");
+        local_node.fixed_power = cJSON_IsString(power) && power->valuestring != NULL &&
+            strcmp(power->valuestring, "CORRIENTE_DIRECTA") == 0;
         local_node.sensor_count = (uint8_t)sensor_count;
         int sensor_index = 0;
         cJSON *sensor = NULL;
@@ -2458,7 +2462,7 @@ static bool gateway_command_wake_has_cached_response(
 
 static uint32_t gateway_next_wake_interval_seconds(
     const tecla_wire_v3_manifest_config_t *configuration,
-    uint8_t effective_mode, uint8_t battery_percent)
+    uint8_t effective_mode, uint8_t battery_percent, bool fixed_power)
 {
     if (configuration == NULL) return 30U;
 #if defined(CONFIG_TECLA_GATEWAY_TEST_FAST_CADENCE_30S) && \
@@ -2471,7 +2475,9 @@ static uint32_t gateway_next_wake_interval_seconds(
     if (tecla_gateway_local_server_get_battery_cadence_config(&cadence_config) != ESP_OK)
         tecla_battery_cadence_get_default_config(&cadence_config);
     tecla_battery_cadence_plan_t plan = {0};
-    const bool battery_valid = battery_percent <= 100U;
+    /* Con alimentación fija se usa el intervalo de la ficha tal cual, como cuando
+     * el nodo no tiene una lectura válida de batería. */
+    const bool battery_valid = !fixed_power && battery_percent <= 100U;
     if (!tecla_battery_cadence_plan_with_config(effective_mode == 1U,
             configuration->sample_interval_s,
             configuration->management_poll_interval_s,
@@ -2990,7 +2996,9 @@ static void procesar_v3_gateway(void *arg)
             }
             const uint32_t next_wake_seconds = gateway_next_wake_interval_seconds(
                 &manifest_config, manifest_config.effective_mode,
-                typed_message.heartbeat.battery_percent);
+                typed_message.heartbeat.battery_percent,
+                tecla_gateway_local_server_node_has_fixed_power(
+                    typed_header.firmware_node_id));
             tecla_gateway_command_t pending_command = {0};
             if (gateway_command_worker_task != NULL &&
                 gateway_command_wake_queue != NULL &&

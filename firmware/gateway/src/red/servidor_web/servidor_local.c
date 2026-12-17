@@ -1450,6 +1450,18 @@ esp_err_t tecla_gateway_local_server_record_manifest_node(
     return ESP_OK;
 }
 
+bool tecla_gateway_local_server_node_has_fixed_power(uint32_t firmware_node_id)
+{
+    if (firmware_node_id == 0U || s_monitor_mutex == NULL ||
+        xSemaphoreTake(s_monitor_mutex, pdMS_TO_TICKS(100)) != pdTRUE)
+        return false;
+    const int index = local_node_index(firmware_node_id);
+    const bool fixed = index >= 0 && s_manifest_node_valid[index] &&
+        s_manifest_nodes[index].fixed_power;
+    xSemaphoreGive(s_monitor_mutex);
+    return fixed;
+}
+
 static int local_node_index(uint32_t firmware_node_id)
 {
     for (uint8_t i = 0U; i < s_node_count; ++i)

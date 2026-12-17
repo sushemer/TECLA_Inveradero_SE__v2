@@ -86,6 +86,7 @@ typedef struct {
     uint32_t sample_interval_seconds;
     uint32_t management_poll_interval_seconds;
     char administrative_state[TECLA_LOCAL_SERVER_ADMIN_TEXT_CAPACITY];
+    bool fixed_power; // tipo_alimentacion "CORRIENTE_DIRECTA" en el manifiesto: la cadencia ignora la batería.
     uint8_t sensor_count;
     tecla_gateway_local_manifest_sensor_t sensors[TECLA_LOCAL_SERVER_MAX_ASSIGNED_SENSORS];
 } tecla_gateway_local_manifest_node_t;
@@ -127,6 +128,9 @@ esp_err_t tecla_gateway_local_server_start(tecla_rssi_monitor_t *monitor,
                                            const uint32_t *firmware_node_ids,
                                            uint8_t node_count,
                                            const tecla_gateway_network_settings_t *network_settings);
+/* true si el manifiesto marca el nodo con alimentación fija (corriente). Solo vive en
+ * RAM: tras reiniciar el gateway vale false hasta la siguiente descarga del manifiesto. */
+bool tecla_gateway_local_server_node_has_fixed_power(uint32_t firmware_node_id);
 esp_err_t tecla_gateway_local_server_get_battery_cadence_config(
     tecla_battery_cadence_config_t *config_out);
 esp_err_t tecla_gateway_local_server_update_node_ids(const uint32_t *firmware_node_ids,
