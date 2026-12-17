@@ -1,0 +1,80 @@
+# ESP-IDF - Archivos generados
+# Directorios de compilación
+build/
+firmware/nodo/build-nodo*/
+firmware/gateway/build-*/
+firmware/nodo/sdkconfig
+firmware/nodo/sdkconfig.*
+firmware/nodo/src/configuracion/node_config.local.h
+firmware/gateway/sdkconfig
+firmware/gateway/src/configuracion/gateway_config.local.h
+firmware/gateway/src/configuracion/gateway_config.h
+# Configuración generada localmente por los bancos ESP-IDF
+Pruebas/**/sdkconfig
+Pruebas/**/sdkconfig.old
+# Configuraciones anteriores generadas por ESP-IDF
+sdkconfig.old
+# Componentes descargados automáticamente por IDF Component Manager
+managed_components/
+
+# CMake / Ninja
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+compile_commands.json
+.ninja_deps
+.ninja_log
+build.ninja
+
+# Archivos compilados / binarios generados
+*.elf
+*.bin
+*.map
+*.hex
+*.o
+*.obj
+*.a
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+.venv/
+venv/
+env/
+
+# Visual Studio Code / IDE
+.vscode/
+.idea/
+*.code-workspace
+
+# Archivos temporales / logs
+*.log
+*.tmp
+*.temp
+*.bak
+*.swp
+*~
+
+# Sistema operativo
+.DS_Store
+Thumbs.db
+desktop.ini
+
+
+# Compilaciones locales fechadas de ESP-IDF; se conservan, no se versionan
+/build-codex-*/
+/firmware/nodo/build-*/
+
+# Snapshots locales de recuperación; permanecen en disco y no se versionan
+/backups/
+/firmware/gateway/backups/
+/firmware/nodo/backups/
+/firmware/nodo/b-n4m/
+Pruebas/**/.gitignore
+
+# Respaldos locales de pruebas y configuraciones de nodo; se conservan en disco
+/Pruebas/Resultados/respaldos/
+/firmware/nodo/config/backups/
