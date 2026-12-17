@@ -131,6 +131,8 @@ esp_err_t tecla_gateway_local_server_start(tecla_rssi_monitor_t *monitor,
 /* true si el manifiesto marca el nodo con alimentación fija (corriente). Solo vive en
  * RAM: tras reiniciar el gateway vale false hasta la siguiente descarga del manifiesto. */
 bool tecla_gateway_local_server_node_has_fixed_power(uint32_t firmware_node_id);
+// SSID del punto de acceso activo y si viene de lo guardado en el gateway.
+void tecla_gateway_local_server_set_ap_info(const char *ssid, bool custom);
 esp_err_t tecla_gateway_local_server_get_battery_cadence_config(
     tecla_battery_cadence_config_t *config_out);
 esp_err_t tecla_gateway_local_server_update_node_ids(const uint32_t *firmware_node_ids,

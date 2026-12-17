@@ -38,6 +38,8 @@
 #include "promedio_lecturas.h"
 #include "cache_telemetria.h"
 #include "battery_cadence.h"
+#include "punto_acceso_gateway.h"
+#include "driver/gpio.h"
 #if defined(CONFIG_TECLA_GATEWAY_ESPNOW_NODES_ENABLE) && CONFIG_TECLA_GATEWAY_ESPNOW_NODES_ENABLE
 #include "candidato_descubrimiento.h"
 #include "puente_ordenes_radio.h"
@@ -182,6 +184,49 @@ static bool sta_credentials_configured;
 // cuantas veces: un hotspot de teléfono o un router que tarda en anunciarse
 // suele fallar en el primer intento.
 #define WIFI_INITIAL_QUICK_RETRIES 8U
+static bool gateway_ap_is_custom;
+static char gateway_ap_ssid[TECLA_GATEWAY_AP_SSID_CAPACITY];
+
+// Recuperación del punto de acceso: con el gateway encendido, mantener
+// presionado BOOT (GPIO28 en ESP32-C5) 5 s borra el SSID/contraseña guardados y
+// reinicia con los valores por defecto. No se usa al encender porque BOOT
+// presionado en el arranque entra al modo de descarga.
+#define GATEWAY_AP_RESET_GPIO GPIO_NUM_28
+#define GATEWAY_AP_RESET_HOLD_MS 5000U
+
+static void gateway_ap_reset_button_task(void *arg)
+{
+    (void)arg;
+    const gpio_config_t button = {
+        .pin_bit_mask = 1ULL << GATEWAY_AP_RESET_GPIO,
+        .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_ENABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    if (gpio_config(&button) != ESP_OK) {
+        vTaskDelete(NULL);
+        return;
+    }
+    uint32_t held_ms = 0U;
+    for (;;) {
+        vTaskDelay(pdMS_TO_TICKS(100));
+        if (gpio_get_level(GATEWAY_AP_RESET_GPIO) != 0) {
+            held_ms = 0U;
+            continue;
+        }
+        held_ms += 100U;
+        if (held_ms == 1000U)
+            ESP_LOGW(TAG, "BOOT presionado; manténgalo 5 s para restablecer el punto de acceso");
+        if (held_ms >= GATEWAY_AP_RESET_HOLD_MS) {
+            const esp_err_t err = tecla_gateway_ap_settings_erase();
+            ESP_LOGW(TAG, "Punto de acceso restablecido a valores por defecto (%s); reiniciando",
+                     esp_err_to_name(err));
+            vTaskDelay(pdMS_TO_TICKS(300));
+            esp_restart();
+        }
+    }
+}
 static volatile bool wifi_initial_phase;
 static volatile uint8_t wifi_initial_retries;
 static wifi_config_t gateway_ap_config;
@@ -2033,18 +2078,36 @@ static esp_err_t iniciar_wifi(void)
     wifi_config.sta.pmf_cfg.capable = true;
     wifi_config.sta.pmf_cfg.required = false;
     gateway_ap_config = (wifi_config_t){0};
-    const size_t ap_ssid_length = strlen(TECLA_GATEWAY_LOCAL_AP_SSID);
+    // SSID y contraseña del punto de acceso: lo guardado desde la página local o,
+    // si no hay nada guardado, los valores de compilación.
+    tecla_gateway_ap_settings_t ap_settings = {0};
+    bool ap_custom = false;
+    const esp_err_t ap_load_err = tecla_gateway_ap_settings_load(&ap_settings,
+        TECLA_GATEWAY_LOCAL_AP_SSID, TECLA_GATEWAY_LOCAL_AP_PASSWORD, &ap_custom);
+    if (ap_load_err != ESP_OK) {
+        ESP_LOGW(TAG, "Punto de acceso guardado no válido (%s); se usan los valores por defecto",
+                 esp_err_to_name(ap_load_err));
+        (void)tecla_gateway_ap_settings_load(&ap_settings, TECLA_GATEWAY_LOCAL_AP_SSID,
+            TECLA_GATEWAY_LOCAL_AP_PASSWORD, NULL);
+        ap_custom = false;
+    }
+    if (ap_custom && !tecla_gateway_ap_settings_valid(&ap_settings)) ap_custom = false;
+    ESP_LOGI(TAG, "Punto de acceso local: SSID \"%s\" (%s)", ap_settings.ssid,
+             ap_custom ? "guardado en el gateway" : "por defecto");
+    gateway_ap_is_custom = ap_custom;
+    (void)snprintf(gateway_ap_ssid, sizeof(gateway_ap_ssid), "%s", ap_settings.ssid);
+    const size_t ap_ssid_length = strlen(ap_settings.ssid);
     if (ap_ssid_length == 0U || ap_ssid_length > sizeof(gateway_ap_config.ap.ssid))
         return ESP_ERR_INVALID_SIZE;
-    memcpy(gateway_ap_config.ap.ssid, TECLA_GATEWAY_LOCAL_AP_SSID, ap_ssid_length);
+    memcpy(gateway_ap_config.ap.ssid, ap_settings.ssid, ap_ssid_length);
     gateway_ap_config.ap.ssid_len = (uint8_t)ap_ssid_length;
-    const size_t ap_password_length = strlen(TECLA_GATEWAY_LOCAL_AP_PASSWORD);
+    const size_t ap_password_length = strlen(ap_settings.password);
     if (ap_password_length < 8U ||
         ap_password_length >= sizeof(gateway_ap_config.ap.password) ||
         TECLA_GATEWAY_LOCAL_AP_MAX_CONNECTIONS < 1 ||
         TECLA_GATEWAY_LOCAL_AP_MAX_CONNECTIONS > 4)
         return ESP_ERR_INVALID_ARG;
-    memcpy(gateway_ap_config.ap.password, TECLA_GATEWAY_LOCAL_AP_PASSWORD,
+    memcpy(gateway_ap_config.ap.password, ap_settings.password,
            ap_password_length);
     gateway_ap_config.ap.password[ap_password_length] = '\0';
     gateway_ap_config.ap.channel = TECLA_GATEWAY_ESPNOW_FALLBACK_CHANNEL;
@@ -2085,6 +2148,7 @@ static esp_err_t iniciar_wifi(void)
         NULL,
 #endif
         local_node_ids, local_node_count, &network_settings));
+    tecla_gateway_local_server_set_ap_info(gateway_ap_ssid, gateway_ap_is_custom);
     const esp_err_t local_registry_err = actualizar_registro_pagina_local(
         TECLA_LOCAL_REGISTRY_COMPILED_FALLBACK);
     if (local_registry_err != ESP_OK)
@@ -3069,9 +3133,10 @@ static void procesar_v3_gateway(void *arg)
                 if (status_err != ESP_OK && status_err != ESP_ERR_NOT_FOUND)
                     ESP_LOGW(TAG, "No se registró instrucción local del nodo %lu (%s)",
                         (unsigned long)typed_header.firmware_node_id, esp_err_to_name(status_err));
-                ESP_LOGI(TAG, "Gateway respondió al nodo %lu despierto: %s (seq %lu)",
+                ESP_LOGI(TAG, "Gateway respondió al nodo %lu despierto: %s; próximo despertar en %lu s (seq %lu)",
                     (unsigned long)typed_header.firmware_node_id,
                     request_sample ? "solicitar lectura" : "no medir",
+                    (unsigned long)next_wake_seconds,
                     (unsigned long)typed_header.seq);
             } else if (result == TECLA_WIRE_V3_DISPATCH_ACK_TX_FAILED) {
                 (void)tecla_gateway_local_server_record_management_instruction(
@@ -4637,6 +4702,9 @@ void app_main(void)
         ESP_ERROR_CHECK(xTaskCreate(wifi_recovery_task, "wifi_recovery", 3072,
             NULL, 3, NULL) == pdPASS ? ESP_OK : ESP_ERR_NO_MEM);
     }
+    if (xTaskCreate(gateway_ap_reset_button_task, "gw_ap_reset", 3072,
+            NULL, 2, NULL) != pdPASS)
+        ESP_LOGW(TAG, "No se pudo vigilar el botón BOOT para restablecer el punto de acceso");
 #if defined(CONFIG_TECLA_GATEWAY_ESPNOW_NODES_ENABLE) && CONFIG_TECLA_GATEWAY_ESPNOW_NODES_ENABLE
     const bool api_configured = gateway_api_configured();
     if (gateway_command_storage_ready && api_configured &&

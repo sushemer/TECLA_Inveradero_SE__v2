@@ -13,6 +13,7 @@ set(GATEWAY_SOURCES
     "telemetria/manifiesto_prueba_local.c"
     "red/url_api_gateway.c"
     "red/configuracion_red_gateway.c"
+    "red/punto_acceso_gateway.c"
     "red/politica_reintento_wifi.c"
     "red/servidor_web/servidor_local.c"
     "red/servidor_web/pagina_local.c"

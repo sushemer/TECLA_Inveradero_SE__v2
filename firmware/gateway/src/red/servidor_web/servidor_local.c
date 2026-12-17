@@ -20,6 +20,7 @@
 #include "configuracion_red_gateway.h"
 #include "battery_cadence.h"
 #include "nvs.h"
+#include "punto_acceso_gateway.h"
 
 #define TECLA_MANAGEMENT_ACK_TIMEOUT_US UINT64_C(5000000)
 #define TECLA_NETWORK_CONFIG_BODY_MAX 768U
@@ -588,6 +589,89 @@ static void restart_gateway_task(void *arg)
     vTaskDelay(pdMS_TO_TICKS(1200U));
     esp_restart();
     vTaskDelete(NULL);
+}
+
+static char s_ap_ssid[TECLA_GATEWAY_AP_SSID_CAPACITY];
+static bool s_ap_custom;
+
+void tecla_gateway_local_server_set_ap_info(const char *ssid, bool custom)
+{
+    if (ssid != NULL) (void)snprintf(s_ap_ssid, sizeof(s_ap_ssid), "%s", ssid);
+    s_ap_custom = custom;
+}
+
+static esp_err_t ap_config_get_handler(httpd_req_t *request)
+{
+    cJSON *root = cJSON_CreateObject();
+    if (root == NULL) return ESP_ERR_NO_MEM;
+    cJSON_AddStringToObject(root, "ssid", s_ap_ssid);
+    cJSON_AddBoolToObject(root, "custom", s_ap_custom);
+    cJSON_AddStringToObject(root, "reset_hint",
+        "Con el gateway encendido, mantenga presionado BOOT 5 s");
+    char *body = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    if (body == NULL) return ESP_ERR_NO_MEM;
+    httpd_resp_set_type(request, "application/json; charset=utf-8");
+    httpd_resp_set_hdr(request, "Cache-Control", "no-store");
+    const esp_err_t err = httpd_resp_send(request, body, HTTPD_RESP_USE_STRLEN);
+    cJSON_free(body);
+    return err;
+}
+
+static esp_err_t ap_config_post_handler(httpd_req_t *request)
+{
+    if (!request_from_gateway_softap(request)) {
+        httpd_resp_send_err(request, HTTPD_403_FORBIDDEN,
+                            "connect to the gateway access point to change settings");
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (request->content_len <= 0 || request->content_len > 256) {
+        httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST, "invalid request size");
+        return ESP_ERR_INVALID_SIZE;
+    }
+    char body[257] = {0};
+    size_t received = 0U;
+    while (received < (size_t)request->content_len) {
+        const int count = httpd_req_recv(request, body + received,
+            (size_t)request->content_len - received);
+        if (count <= 0) {
+            httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST, "incomplete request body");
+            return ESP_FAIL;
+        }
+        received += (size_t)count;
+    }
+    cJSON *root = cJSON_Parse(body);
+    const cJSON *ssid = cJSON_GetObjectItemCaseSensitive(root, "ssid");
+    const cJSON *password = cJSON_GetObjectItemCaseSensitive(root, "password");
+    tecla_gateway_ap_settings_t candidate = {0};
+    bool fields_ok = cJSON_IsString(ssid) && cJSON_IsString(password) &&
+        ssid->valuestring != NULL && password->valuestring != NULL &&
+        strlen(ssid->valuestring) < sizeof(candidate.ssid) &&
+        strlen(password->valuestring) < sizeof(candidate.password);
+    if (fields_ok) {
+        memcpy(candidate.ssid, ssid->valuestring, strlen(ssid->valuestring));
+        memcpy(candidate.password, password->valuestring, strlen(password->valuestring));
+    }
+    cJSON_Delete(root);
+    if (!fields_ok || !tecla_gateway_ap_settings_valid(&candidate)) {
+        httpd_resp_send_err(request, HTTPD_400_BAD_REQUEST,
+            "SSID 1-32 characters; WPA2 password 8-63 printable characters");
+        return ESP_ERR_INVALID_ARG;
+    }
+    const esp_err_t err = tecla_gateway_ap_settings_save(&candidate);
+    if (err != ESP_OK) {
+        httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR, "could not save");
+        return err;
+    }
+    ESP_LOGW(TAG, "Punto de acceso guardado: SSID \"%s\"; reiniciando", candidate.ssid);
+    httpd_resp_set_type(request, "application/json; charset=utf-8");
+    httpd_resp_set_hdr(request, "Cache-Control", "no-store");
+    const esp_err_t send_err = httpd_resp_sendstr(request,
+        "{\"saved\":true,\"restart_required\":true}");
+    if (xTaskCreate(restart_gateway_task, "gateway_ap_restart", 2048U,
+            NULL, 3U, NULL) != pdPASS)
+        esp_restart();
+    return send_err;
 }
 
 static esp_err_t network_config_post_handler(httpd_req_t *request)
@@ -1382,7 +1466,7 @@ esp_err_t tecla_gateway_local_server_start(tecla_rssi_monitor_t *monitor,
 
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
     /* 10 rutas actuales entre panel, lecturas, red, escaneo y batería; deja margen. */
-    config.max_uri_handlers = 12U;
+    config.max_uri_handlers = 14U;
     esp_err_t err = httpd_start(&s_server, &config);
     if (err != ESP_OK) return err;
     const httpd_uri_t page = {.uri = "/", .method = HTTP_GET, .handler = page_handler};
@@ -1400,6 +1484,10 @@ esp_err_t tecla_gateway_local_server_start(tecla_rssi_monitor_t *monitor,
                                         .handler = wifi_scan_post_handler};
     const httpd_uri_t battery_get = {.uri = "/api/config/battery", .method = HTTP_GET,
                                      .handler = battery_config_get_handler};
+    const httpd_uri_t ap_get = {.uri = "/api/config/ap", .method = HTTP_GET,
+        .handler = ap_config_get_handler};
+    const httpd_uri_t ap_post = {.uri = "/api/config/ap", .method = HTTP_POST,
+        .handler = ap_config_post_handler};
     const httpd_uri_t battery_post = {.uri = "/api/config/battery", .method = HTTP_POST,
                                       .handler = battery_config_post_handler};
     err = httpd_register_uri_handler(s_server, &page);
@@ -1412,6 +1500,8 @@ esp_err_t tecla_gateway_local_server_start(tecla_rssi_monitor_t *monitor,
     if (err == ESP_OK) err = httpd_register_uri_handler(s_server, &wifi_scan_post);
     if (err == ESP_OK) err = httpd_register_uri_handler(s_server, &battery_get);
     if (err == ESP_OK) err = httpd_register_uri_handler(s_server, &battery_post);
+    if (err == ESP_OK) err = httpd_register_uri_handler(s_server, &ap_get);
+    if (err == ESP_OK) err = httpd_register_uri_handler(s_server, &ap_post);
     if (err != ESP_OK) {
         httpd_stop(s_server);
         s_server = NULL;
