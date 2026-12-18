@@ -1,0 +1,79 @@
+menu "Prueba ADS1115 + SEN0193"
+
+config PRUEBA_ADS_INTERVALO_S
+    int "Cada cuántos segundos leer los 4 canales"
+    range 1 3600
+    default 5
+    help
+      Tiempo entre una ronda de lectura y la siguiente.
+
+config PRUEBA_ADS_MUESTRAS
+    int "Muestras por canal (se usa la mediana)"
+    range 3 16
+    default 5
+
+config PRUEBA_ADS_SDA_GPIO
+    int "GPIO SDA"
+    default 32
+
+config PRUEBA_ADS_SCL_GPIO
+    int "GPIO SCL"
+    default 33
+
+config PRUEBA_ADS_DIRECCION
+    hex "Dirección I2C del ADS1115 (ADDR a GND = 0x48)"
+    default 0x48
+
+config PRUEBA_ADS_SECO_MARGEN_MV
+    int "Margen aceptado por encima del valor seco (mV), igual que el nodo"
+    default 150
+
+config PRUEBA_ADS_SENAL_BAJA_MV
+    int "Hasta este valor se considera entrada sin sonda o desconectada (mV)"
+    default 100
+
+config PRUEBA_ADS_SENAL_ANALOGICA_MIN_MV
+    int "Desde este valor se considera que hay sonda (mV)"
+    default 300
+
+config PRUEBA_ADS_A0_SECO_MV
+    int "A0: calibración al aire/seco (mV; 0 = sin calibrar)"
+    range 0 4095
+    default 2596
+
+config PRUEBA_ADS_A0_MOJADO_MV
+    int "A0: calibración en agua/mojado (mV; 0 = sin calibrar)"
+    range 0 4095
+    default 925
+
+config PRUEBA_ADS_A1_SECO_MV
+    int "A1: calibración al aire/seco (mV; 0 = sin calibrar)"
+    range 0 4095
+    default 2596
+
+config PRUEBA_ADS_A1_MOJADO_MV
+    int "A1: calibración en agua/mojado (mV; 0 = sin calibrar)"
+    range 0 4095
+    default 925
+
+config PRUEBA_ADS_A2_SECO_MV
+    int "A2: calibración al aire/seco (mV; 0 = sin calibrar)"
+    range 0 4095
+    default 2596
+
+config PRUEBA_ADS_A2_MOJADO_MV
+    int "A2: calibración en agua/mojado (mV; 0 = sin calibrar)"
+    range 0 4095
+    default 925
+
+config PRUEBA_ADS_A3_SECO_MV
+    int "A3: calibración al aire/seco (mV; 0 = sin calibrar)"
+    range 0 4095
+    default 2596
+
+config PRUEBA_ADS_A3_MOJADO_MV
+    int "A3: calibración en agua/mojado (mV; 0 = sin calibrar)"
+    range 0 4095
+    default 925
+
+endmenu
