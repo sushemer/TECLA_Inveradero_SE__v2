@@ -25,7 +25,13 @@ config PRUEBA_ADS_DIRECCION
     default 0x48
 
 config PRUEBA_ADS_SECO_MARGEN_MV
-    int "Margen aceptado por encima del valor seco (mV), igual que el nodo"
+    int "Zona muerta sobre seco (mV de Voc): de seco a seco+margen da 0 %"
+    range 0 1000
+    default 250
+
+config PRUEBA_ADS_MOJADO_MARGEN_MV
+    int "Zona muerta bajo mojado (mV de Voc): de mojado-margen a mojado da 100 %; menos es SIN SONDA"
+    range 0 1000
     default 150
 
 config PRUEBA_ADS_SENAL_BAJA_MV
@@ -58,41 +64,41 @@ config PRUEBA_ADS_RS_SLOPE_MILLIOHM_PER_MV
 config PRUEBA_ADS_A0_SECO_MV
     int "A0: calibración al aire/seco SIN pull-down (mV; 0 = sin calibrar)"
     range 0 4095
-    default 2740
+    default 2650
 
 config PRUEBA_ADS_A0_MOJADO_MV
     int "A0: calibración en agua/mojado SIN pull-down (mV; 0 = sin calibrar)"
     range 0 4095
-    default 990
+    default 1000
 
 config PRUEBA_ADS_A1_SECO_MV
     int "A1: calibración al aire/seco SIN pull-down (mV; 0 = sin calibrar)"
     range 0 4095
-    default 2740
+    default 2650
 
 config PRUEBA_ADS_A1_MOJADO_MV
     int "A1: calibración en agua/mojado SIN pull-down (mV; 0 = sin calibrar)"
     range 0 4095
-    default 990
+    default 1000
 
 config PRUEBA_ADS_A2_SECO_MV
     int "A2: calibración al aire/seco SIN pull-down (mV; 0 = sin calibrar)"
     range 0 4095
-    default 2740
+    default 2650
 
 config PRUEBA_ADS_A2_MOJADO_MV
     int "A2: calibración en agua/mojado SIN pull-down (mV; 0 = sin calibrar)"
     range 0 4095
-    default 990
+    default 1000
 
 config PRUEBA_ADS_A3_SECO_MV
     int "A3: calibración al aire/seco SIN pull-down (mV; 0 = sin calibrar)"
     range 0 4095
-    default 2740
+    default 2650
 
 config PRUEBA_ADS_A3_MOJADO_MV
     int "A3: calibración en agua/mojado SIN pull-down (mV; 0 = sin calibrar)"
     range 0 4095
-    default 990
+    default 1000
 
 endmenu

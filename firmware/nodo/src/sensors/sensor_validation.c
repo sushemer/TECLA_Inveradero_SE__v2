@@ -30,7 +30,7 @@ bool tecla_medicion_es_plausible(uint8_t tipo_valor, float valor)
 
 bool tecla_sen0193_porcentaje_validado(float median_millivolts,
     uint16_t dry_millivolts, uint16_t wet_millivolts,
-    uint16_t dry_margin_millivolts,
+    uint16_t dry_margin_millivolts, uint16_t wet_margin_millivolts,
     bool presence_validated, bool stable_analog_signal, float *percent)
 {
     if (percent == NULL || !presence_validated || !stable_analog_signal ||
@@ -42,9 +42,9 @@ bool tecla_sen0193_porcentaje_validado(float median_millivolts,
         return false;
     }
 
-    // No aceptamos valores por debajo de mojado ni por encima del margen seco.
-    // Dentro del margen seco, el estimador recorta a 0 % sin alterar la referencia.
-    if (median_millivolts < (float)wet_millivolts ||
+    // No aceptamos valores por debajo del margen mojado ni por encima del margen
+    // seco. Dentro de los márgenes el estimador recorta a 0 % o 100 %.
+    if (median_millivolts < (float)wet_millivolts - (float)wet_margin_millivolts ||
         median_millivolts > (float)dry_millivolts +
             (float)dry_margin_millivolts) {
         return false;

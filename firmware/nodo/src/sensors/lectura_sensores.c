@@ -472,14 +472,21 @@ esp_err_t tecla_leer_sensores(
                     s_sen0193_seco_mv_por_canal[channel],
                     s_sen0193_mojado_mv_por_canal[channel],
                     CONFIG_TECLA_NODE_SEN0193_DRY_MARGIN_MILLIVOLTS,
+                    CONFIG_TECLA_NODE_SEN0193_WET_MARGIN_MILLIVOLTS,
                     s_presencia_validada_por_canal[channel],
                     electrical_state == SEN0193_ESTADO_ANALOG_SIGNAL,
                     &percent);
+            /* Voc por debajo de mojado − margen: sin sonda o entrada flotante. */
+            const bool sin_sonda_por_voc = calibrated && voc_valida &&
+                voc_mv < (float)s_sen0193_mojado_mv_por_canal[channel] -
+                    (float)CONFIG_TECLA_NODE_SEN0193_WET_MARGIN_MILLIVOLTS;
             uint8_t telemetry_health = TECLA_ESTADO_SENSOR_LECTURA_INVALIDA;
             float telemetry_value = TECLA_SEN0193_VALOR_INVALIDO;
             if (soil_percent_enabled) {
                 telemetry_health = TECLA_ESTADO_SENSOR_FUNCIONANDO;
                 telemetry_value = percent;
+            } else if (sin_sonda_por_voc) {
+                telemetry_health = TECLA_ESTADO_SENSOR_DESCONECTADO;
             } else if (s_pull_down_47k_por_canal[channel] &&
                 s_presencia_validada_por_canal[channel] &&
                 electrical_state == SEN0193_ESTADO_LOW_WITH_47K) {
@@ -506,9 +513,10 @@ esp_err_t tecla_leer_sensores(
                         ? "electrical_state_not_stable_analog"
                         : !voc_valida
                         ? "pulldown_compensation_invalid"
-                        : voc_mv < (float)s_sen0193_mojado_mv_por_canal[channel]
-                            ? "below_calibrated_wet_endpoint"
-                            : voc_mv > (float)s_sen0193_seco_mv_por_canal[channel]
+                        : sin_sonda_por_voc
+                            ? "no_probe_or_floating_input"
+                            : voc_mv > (float)s_sen0193_seco_mv_por_canal[channel] +
+                                (float)CONFIG_TECLA_NODE_SEN0193_DRY_MARGIN_MILLIVOLTS
                                 ? "above_calibrated_dry_endpoint"
                                 : "percentage_validation_failed";
             if (soil_percent_enabled) {

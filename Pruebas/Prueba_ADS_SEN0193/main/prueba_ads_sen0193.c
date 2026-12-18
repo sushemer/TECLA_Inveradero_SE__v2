@@ -131,17 +131,16 @@ static void leer_canal(uint8_t canal)
         estado = "AMBIGUO (ni sonda ni entrada vacía clara)";
     } else if (seco == 0U || mojado == 0U || seco <= mojado) {
         estado = "SIN CALIBRAR (ajuste seco/mojado en menuconfig)";
-    } else if (mediana < mojado_ef - 200.0f) {
-        estado = "SIN SONDA o entrada flotante (sin pull-down)";
     } else if (!voc_valida) {
         estado = "NO VÁLIDA: el modelo del pull-down no da una Voc (revise R, a y b)";
+    } else if (voc < (float)mojado - CONFIG_PRUEBA_ADS_MOJADO_MARGEN_MV) {
+        estado = "SIN SONDA o entrada flotante";
     } else if (voc > (float)seco + CONFIG_PRUEBA_ADS_SECO_MARGEN_MV) {
         estado = "FUERA DE RANGO: más seco que la calibración (¿sonda al aire o entrada flotante?)";
-    } else if (voc < (float)mojado) {
-        estado = "FUERA DE RANGO: más mojado que la calibración";
     } else {
         pct_valido = tecla_sen0193_porcentaje_validado(voc, seco, mojado,
-            CONFIG_PRUEBA_ADS_SECO_MARGEN_MV, true, true, &pct);
+            CONFIG_PRUEBA_ADS_SECO_MARGEN_MV, CONFIG_PRUEBA_ADS_MOJADO_MARGEN_MV,
+            true, true, &pct);
         estado = pct_valido ? "VÁLIDA" : "NO VÁLIDA";
     }
     if (pct_valido) {

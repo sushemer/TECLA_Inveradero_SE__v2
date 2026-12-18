@@ -125,14 +125,23 @@ config TECLA_NODE_SEN0193_ANALOG_MIN_MILLIVOLTS
 	  AMBIGUO y no se publica humedad.
 
 config TECLA_NODE_SEN0193_DRY_MARGIN_MILLIVOLTS
-	int "Margen sobre la referencia seca (mV)"
+	int "Zona muerta sobre la referencia seca (mV de Voc)"
 	depends on TECLA_NODE_SENSOR_SEN0193
-	range 0 500
+	range 0 1000
+	default 250
+	help
+	  Una Voc entre seco y seco + margen se reporta como 0 % válido. Por encima
+	  de seco + margen la lectura es inválida.
+
+config TECLA_NODE_SEN0193_WET_MARGIN_MILLIVOLTS
+	int "Zona muerta bajo la referencia mojada (mV de Voc)"
+	depends on TECLA_NODE_SENSOR_SEN0193
+	range 0 1000
 	default 150
 	help
-	  Acepta una lectura por encima del extremo seco hasta dry + margen para
-	  cubrir la variación observada del ADS1115. El porcentaje se limita a 0 %
-	  dentro de esta banda. No modifica la calibración ni confirma conexión física.
+	  Una Voc entre mojado − margen y mojado se reporta como 100 % válido. Por
+	  debajo de mojado − margen se trata como sin sonda o entrada flotante y no
+	  se envía como humedad.
 
 config TECLA_NODE_SEN0193_PULLDOWN_OHMS
 	int "Resistencia de pull-down (Ω), 0 = ninguna"
@@ -216,7 +225,7 @@ config TECLA_NODE_SEN0193_A0_DRY_MILLIVOLTS
 	int "A0: calibración individual al aire/seco (mV; 0 = sin calibrar)"
 	depends on TECLA_NODE_SENSOR_SEN0193
 	range 0 3299
-	default 2740 if IDF_TARGET_ESP32
+	default 2650 if IDF_TARGET_ESP32
 	help
 	  Lectura de esta sonda al aire SIN pull-down (Voc). Con pull-down, el
 	  firmware convierte la lectura a Voc antes de compararla. Debe ser mayor
@@ -226,7 +235,7 @@ config TECLA_NODE_SEN0193_A0_WET_MILLIVOLTS
 	int "A0: calibración individual mojado (mV; 0 = sin calibrar)"
 	depends on TECLA_NODE_SENSOR_SEN0193
 	range 0 3299
-	default 990 if IDF_TARGET_ESP32
+	default 1000 if IDF_TARGET_ESP32
 	help
 	  Lectura de esta sonda en agua (sin mojar la electrónica) SIN pull-down (Voc).
 
@@ -243,13 +252,13 @@ config TECLA_NODE_SEN0193_A1_DRY_MILLIVOLTS
 	int "A1: calibración individual al aire/seco (mV; 0 = sin calibrar)"
 	depends on TECLA_NODE_SENSOR_SEN0193
 	range 0 3299
-	default 2740 if IDF_TARGET_ESP32
+	default 2650 if IDF_TARGET_ESP32
 
 config TECLA_NODE_SEN0193_A1_WET_MILLIVOLTS
 	int "A1: calibración individual mojado (mV; 0 = sin calibrar)"
 	depends on TECLA_NODE_SENSOR_SEN0193
 	range 0 3299
-	default 990 if IDF_TARGET_ESP32
+	default 1000 if IDF_TARGET_ESP32
 
 config TECLA_NODE_SEN0193_A1_PRESENCE_VALIDATED
 	bool "A1: separación entre entrada vacía y sonda validada"
@@ -264,13 +273,13 @@ config TECLA_NODE_SEN0193_A2_DRY_MILLIVOLTS
 	int "A2: calibración individual al aire/seco (mV; 0 = sin calibrar)"
 	depends on TECLA_NODE_SENSOR_SEN0193
 	range 0 3299
-	default 2740 if IDF_TARGET_ESP32
+	default 2650 if IDF_TARGET_ESP32
 
 config TECLA_NODE_SEN0193_A2_WET_MILLIVOLTS
 	int "A2: calibración individual mojado (mV; 0 = sin calibrar)"
 	depends on TECLA_NODE_SENSOR_SEN0193
 	range 0 3299
-	default 990 if IDF_TARGET_ESP32
+	default 1000 if IDF_TARGET_ESP32
 
 config TECLA_NODE_SEN0193_A2_PRESENCE_VALIDATED
 	bool "A2: separación entre entrada vacía y sonda validada"
@@ -285,13 +294,13 @@ config TECLA_NODE_SEN0193_A3_DRY_MILLIVOLTS
 	int "A3: calibración individual al aire/seco (mV; 0 = sin calibrar)"
 	depends on TECLA_NODE_SENSOR_SEN0193
 	range 0 3299
-	default 2740 if IDF_TARGET_ESP32
+	default 2650 if IDF_TARGET_ESP32
 
 config TECLA_NODE_SEN0193_A3_WET_MILLIVOLTS
 	int "A3: calibración individual mojado (mV; 0 = sin calibrar)"
 	depends on TECLA_NODE_SENSOR_SEN0193
 	range 0 3299
-	default 990 if IDF_TARGET_ESP32
+	default 1000 if IDF_TARGET_ESP32
 
 config TECLA_NODE_SEN0193_A3_PRESENCE_VALIDATED
 	bool "A3: separación entre entrada vacía y sonda validada"
