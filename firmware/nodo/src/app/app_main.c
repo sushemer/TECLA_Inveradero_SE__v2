@@ -112,6 +112,30 @@ static void terminar_ciclo_nodo(const tecla_configuracion_nodo_t *configuration,
 #endif
 }
 
+/* Línea visible con la MAC propia de la placa (eFuse), para distinguir placas
+ * iguales en el monitor. No depende de Wi-Fi. */
+static void imprimir_placa(uint32_t firmware_node_id, bool id_guardado)
+{
+    uint8_t mac[6] = {0};
+    if (esp_read_mac(mac, ESP_MAC_WIFI_STA) != ESP_OK) {
+        ESP_LOGW(TAG, "========== PLACA: no se pudo leer la MAC ==========");
+        return;
+    }
+    tecla_anuncio_capacidades_t anuncio = {0};
+    tecla_capacidades_nodo_actuales(&anuncio);
+    if (id_guardado) {
+        ESP_LOGI(TAG, "========== PLACA: MAC %02X:%02X:%02X:%02X:%02X:%02X | ID guardado %lu | configuración TECLA_NODO_ID=%lu ==========",
+                 mac[0], mac[1], mac[2], mac[3], mac[4], mac[5],
+                 (unsigned long)firmware_node_id,
+                 (unsigned long)anuncio.encabezado.id_nodo);
+    } else {
+        ESP_LOGI(TAG, "========== PLACA: MAC %02X:%02X:%02X:%02X:%02X:%02X | ID guardado: ninguno (provisional %lu) | configuración TECLA_NODO_ID=%lu ==========",
+                 mac[0], mac[1], mac[2], mac[3], mac[4], mac[5],
+                 (unsigned long)firmware_node_id,
+                 (unsigned long)anuncio.encabezado.id_nodo);
+    }
+}
+
 void app_main(void)
 {
     ESP_ERROR_CHECK(tecla_configuracion_nvs_iniciar());
@@ -148,6 +172,8 @@ void app_main(void)
     }
     ESP_LOGI(TAG, "Identidad técnica firmware_node_id=%lu cargada de NVS; no es el ID v2 legacy ni un ID SQL",
              (unsigned long)firmware_node_id);
+    const bool id_guardado = identidad_err == ESP_OK && identidad_provisionada;
+    imprimir_placa(firmware_node_id, id_guardado);
 
     bool gateway_wake_found = false;
     uint32_t stored_gateway_wake_seconds = 0U;
@@ -184,7 +210,10 @@ void app_main(void)
              (unsigned)configuracion_remota.estado_operativo);
 
 #if defined(CONFIG_TECLA_NODE_KEEP_AWAKE_FOR_TESTS) && CONFIG_TECLA_NODE_KEEP_AWAKE_FOR_TESTS
+    bool primer_ciclo = true;
     while (true) {
+        if (!primer_ciclo) imprimir_placa(firmware_node_id, id_guardado);
+        primer_ciclo = false;
 #endif
 #if defined(CONFIG_TECLA_NODE_BATTERY_DIVIDER_ENABLE) && \
     CONFIG_TECLA_NODE_BATTERY_DIVIDER_ENABLE
