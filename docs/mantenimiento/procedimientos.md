@@ -58,7 +58,7 @@ idf.py -B build-c5 -p COMx flash monitor
 
 1. Compile y grabe el nodo (paso 2) con la comunicación ESP-NOW encendida.
 2. Enciéndalo cerca del gateway. En unos segundos aparece en la web, en Configuración → Gateways → **Detectados**, con su MAC.
-3. En la web, cree la ficha del nodo (Nodos → Registrar nodo), elija zona, tipo de alimentación e intervalo, y asígnele sus sensores.
+3. En la web, cree la ficha del nodo (Nodos → Registrar nodo), elija zona, tipo de alimentación e intervalo, y asígnele sus sensores. En cada sensor escriba el **ID en el firmware** exacto (`dht22-1`, `veml7700-1`, `sen0193-1` … `sen0193-4`, según lo activado en `menuconfig`); si no coincide, sus lecturas se descartan sin aviso. Ver `integracion-plataforma.md`.
 4. En Detectados, use **Aceptar y vincular** y elija esa ficha. Si la placa no es suya (otro equipo cercano), use **Rechazar**: solo deja de mostrarse y se puede **Restaurar** después.
 5. El gateway descarga el manifiesto nuevo y entrega al nodo su ID. El nodo lo guarda y **se reinicia una vez**: es normal.
 6. Compruebe en la página local del gateway que el nodo reporta, y en la web que aparecen lecturas.
