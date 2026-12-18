@@ -193,126 +193,76 @@ endmenu
 menu "Cadencia por batería de los nodos"
 depends on TECLA_GATEWAY_ESPNOW_NODES_ENABLE
 
-comment "Use los mismos valores en nodos y gateway. Los cortes deben cumplir superior > medio > bajo."
-
-config TECLA_BATTERY_HIGH_THRESHOLD_PERCENT
-	int "Corte superior de batería (%)"
-	range 1 99
-	default 50
-	help
-	  Por encima de este porcentaje se usa el intervalo de batería alta.
-
-config TECLA_BATTERY_MID_THRESHOLD_PERCENT
-	int "Corte medio de batería (%)"
-	range 1 98
-	default 25
-	help
-	  De este corte hasta el corte superior se usa el intervalo de batería media.
+comment "Solo se usan si el gateway no tiene valores guardados desde la página local."
+comment "La página local los puede cambiar; lo guardado ahí manda sobre esto."
+comment "Cortes: crítica < baja < media. Intervalos en segundos (30-65535)."
 
 config TECLA_BATTERY_LOW_THRESHOLD_PERCENT
-	int "Corte bajo de batería (%)"
-	range 0 97
+	int "Máximo de batería crítica (%)"
+	range 0 99
 	default 10
 	help
-	  De este corte hasta el corte medio se usa el intervalo de batería baja.
-	  En este corte o por debajo se usa el intervalo crítico.
+	  Con este porcentaje o menos se usa el intervalo de batería crítica.
+	  Debe ser menor que el máximo de batería baja. Si los cortes no son
+	  crecientes, el gateway usa 10/25/50 % y los intervalos de fábrica.
 
-choice TECLA_BATTERY_HIGH_INTERVAL_CHOICE
-	prompt "Intervalo con batería alta"
-	default TECLA_BATTERY_HIGH_INTERVAL_10
+config TECLA_BATTERY_MID_THRESHOLD_PERCENT
+	int "Máximo de batería baja (%)"
+	range 0 99
+	default 25
+	help
+	  Por encima del máximo de crítica y hasta este porcentaje se usa el
+	  intervalo de batería baja. Debe ser menor que el máximo de batería media.
 
-config TECLA_BATTERY_HIGH_INTERVAL_10
-	bool "10 minutos"
-config TECLA_BATTERY_HIGH_INTERVAL_20
-	bool "20 minutos"
-config TECLA_BATTERY_HIGH_INTERVAL_40
-	bool "40 minutos"
-config TECLA_BATTERY_HIGH_INTERVAL_60
-	bool "60 minutos"
-
-endchoice
-
-config TECLA_BATTERY_HIGH_INTERVAL_SECONDS
-	int
-	default 600 if TECLA_BATTERY_HIGH_INTERVAL_10
-	default 1200 if TECLA_BATTERY_HIGH_INTERVAL_20
-	default 2400 if TECLA_BATTERY_HIGH_INTERVAL_40
-	default 3600 if TECLA_BATTERY_HIGH_INTERVAL_60
-
-choice TECLA_BATTERY_MID_INTERVAL_CHOICE
-	prompt "Intervalo con batería media"
-	default TECLA_BATTERY_MID_INTERVAL_20
-
-config TECLA_BATTERY_MID_INTERVAL_10
-	bool "10 minutos"
-	depends on TECLA_BATTERY_HIGH_INTERVAL_10
-config TECLA_BATTERY_MID_INTERVAL_20
-	bool "20 minutos"
-	depends on TECLA_BATTERY_HIGH_INTERVAL_10 || TECLA_BATTERY_HIGH_INTERVAL_20
-config TECLA_BATTERY_MID_INTERVAL_40
-	bool "40 minutos"
-	depends on TECLA_BATTERY_HIGH_INTERVAL_10 || TECLA_BATTERY_HIGH_INTERVAL_20 || TECLA_BATTERY_HIGH_INTERVAL_40
-config TECLA_BATTERY_MID_INTERVAL_60
-	bool "60 minutos"
-
-endchoice
-
-config TECLA_BATTERY_MID_INTERVAL_SECONDS
-	int
-	default 600 if TECLA_BATTERY_MID_INTERVAL_10
-	default 1200 if TECLA_BATTERY_MID_INTERVAL_20
-	default 2400 if TECLA_BATTERY_MID_INTERVAL_40
-	default 3600 if TECLA_BATTERY_MID_INTERVAL_60
-
-choice TECLA_BATTERY_LOW_INTERVAL_CHOICE
-	prompt "Intervalo con batería baja"
-	default TECLA_BATTERY_LOW_INTERVAL_40
-
-config TECLA_BATTERY_LOW_INTERVAL_10
-	bool "10 minutos"
-	depends on TECLA_BATTERY_MID_INTERVAL_10
-config TECLA_BATTERY_LOW_INTERVAL_20
-	bool "20 minutos"
-	depends on TECLA_BATTERY_MID_INTERVAL_10 || TECLA_BATTERY_MID_INTERVAL_20
-config TECLA_BATTERY_LOW_INTERVAL_40
-	bool "40 minutos"
-	depends on TECLA_BATTERY_MID_INTERVAL_10 || TECLA_BATTERY_MID_INTERVAL_20 || TECLA_BATTERY_MID_INTERVAL_40
-config TECLA_BATTERY_LOW_INTERVAL_60
-	bool "60 minutos"
-
-endchoice
-
-config TECLA_BATTERY_LOW_INTERVAL_SECONDS
-	int
-	default 600 if TECLA_BATTERY_LOW_INTERVAL_10
-	default 1200 if TECLA_BATTERY_LOW_INTERVAL_20
-	default 2400 if TECLA_BATTERY_LOW_INTERVAL_40
-	default 3600 if TECLA_BATTERY_LOW_INTERVAL_60
-
-choice TECLA_BATTERY_CRITICAL_INTERVAL_CHOICE
-	prompt "Intervalo con batería crítica"
-	default TECLA_BATTERY_CRITICAL_INTERVAL_60
-
-config TECLA_BATTERY_CRITICAL_INTERVAL_10
-	bool "10 minutos"
-	depends on TECLA_BATTERY_LOW_INTERVAL_10
-config TECLA_BATTERY_CRITICAL_INTERVAL_20
-	bool "20 minutos"
-	depends on TECLA_BATTERY_LOW_INTERVAL_10 || TECLA_BATTERY_LOW_INTERVAL_20
-config TECLA_BATTERY_CRITICAL_INTERVAL_40
-	bool "40 minutos"
-	depends on TECLA_BATTERY_LOW_INTERVAL_10 || TECLA_BATTERY_LOW_INTERVAL_20 || TECLA_BATTERY_LOW_INTERVAL_40
-config TECLA_BATTERY_CRITICAL_INTERVAL_60
-	bool "60 minutos"
-
-endchoice
+config TECLA_BATTERY_HIGH_THRESHOLD_PERCENT
+	int "Máximo de batería media (%)"
+	range 0 99
+	default 50
+	help
+	  Por encima del máximo de baja y hasta este porcentaje se usa el
+	  intervalo de batería media. Por encima de este valor se usa el de alta.
 
 config TECLA_BATTERY_CRITICAL_INTERVAL_SECONDS
-	int
-	default 600 if TECLA_BATTERY_CRITICAL_INTERVAL_10
-	default 1200 if TECLA_BATTERY_CRITICAL_INTERVAL_20
-	default 2400 if TECLA_BATTERY_CRITICAL_INTERVAL_40
-	default 3600 if TECLA_BATTERY_CRITICAL_INTERVAL_60
+	int "Intervalo con batería crítica (s)"
+	range 30 65535
+	default 3600
+	help
+	  Segundos que duerme un nodo con batería crítica. Debe ser igual o mayor que el de batería baja.
+
+config TECLA_BATTERY_LOW_INTERVAL_SECONDS
+	int "Intervalo con batería baja (s)"
+	range 30 65535
+	default 2400
+	help
+	  Segundos que duerme un nodo con batería baja. Debe ser igual o mayor que el de batería media.
+
+config TECLA_BATTERY_MID_INTERVAL_SECONDS
+	int "Intervalo con batería media (s)"
+	range 30 65535
+	default 1200
+	help
+	  Segundos que duerme un nodo con batería media. Debe ser igual o mayor que el de batería alta.
+
+config TECLA_BATTERY_HIGH_INTERVAL_SECONDS
+	int "Intervalo con batería alta (s)"
+	range 30 65535
+	default 600
+	help
+	  Segundos que duerme un nodo con batería alta.
+
+config TECLA_BATTERY_FIXED_POWER_INTERVAL_SECONDS
+	int "Intervalo con corriente directa (s)"
+	range 30 65535
+	default 30
+	help
+	  Segundos que duerme un nodo marcado como CORRIENTE_DIRECTA en el manifiesto, sin importar la lectura de batería.
+
+config TECLA_BATTERY_NO_BATTERY_INTERVAL_SECONDS
+	int "Intervalo sin batería válida (s)"
+	range 30 65535
+	default 30
+	help
+	  Segundos que duerme un nodo de batería que no informa una lectura válida.
 
 endmenu
 

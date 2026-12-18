@@ -20,6 +20,19 @@ void tecla_battery_cadence_get_default_config(
         .fixed_power_interval_seconds = CONFIG_TECLA_BATTERY_FIXED_POWER_INTERVAL_SECONDS,
         .no_battery_interval_seconds = CONFIG_TECLA_BATTERY_NO_BATTERY_INTERVAL_SECONDS,
     };
+    if (tecla_battery_cadence_config_valid(config_out)) return;
+    // Menuconfig incoherente: se usan los valores de fábrica completos.
+    *config_out = (tecla_battery_cadence_config_t){
+        .high_threshold_percent = TECLA_BATTERY_FACTORY_HIGH_THRESHOLD_PERCENT,
+        .mid_threshold_percent = TECLA_BATTERY_FACTORY_MID_THRESHOLD_PERCENT,
+        .low_threshold_percent = TECLA_BATTERY_FACTORY_LOW_THRESHOLD_PERCENT,
+        .high_interval_seconds = TECLA_BATTERY_FACTORY_HIGH_INTERVAL_SECONDS,
+        .mid_interval_seconds = TECLA_BATTERY_FACTORY_MID_INTERVAL_SECONDS,
+        .low_interval_seconds = TECLA_BATTERY_FACTORY_LOW_INTERVAL_SECONDS,
+        .critical_interval_seconds = TECLA_BATTERY_FACTORY_CRITICAL_INTERVAL_SECONDS,
+        .fixed_power_interval_seconds = TECLA_BATTERY_FACTORY_FIXED_POWER_INTERVAL_SECONDS,
+        .no_battery_interval_seconds = TECLA_BATTERY_FACTORY_NO_BATTERY_INTERVAL_SECONDS,
+    };
 }
 
 bool tecla_battery_cadence_config_valid(

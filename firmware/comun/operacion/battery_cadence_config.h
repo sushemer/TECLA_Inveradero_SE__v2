@@ -5,7 +5,8 @@
 #include "sdkconfig.h"
 #endif
 
-// Valores para pruebas host y proyectos que aún no definen estos símbolos.
+// Valores por defecto: en el gateway vienen de menuconfig (TECLA gateway → "Cadencia por
+// batería de los nodos"); en el nodo y en pruebas host se usan estos.
 #ifndef CONFIG_TECLA_BATTERY_HIGH_THRESHOLD_PERCENT
 #define CONFIG_TECLA_BATTERY_HIGH_THRESHOLD_PERCENT 50
 #endif
@@ -37,45 +38,17 @@
 #define CONFIG_TECLA_BATTERY_FIXED_POWER_INTERVAL_SECONDS 30
 #endif
 
-#if CONFIG_TECLA_BATTERY_LOW_THRESHOLD_PERCENT >= \
-    CONFIG_TECLA_BATTERY_MID_THRESHOLD_PERCENT || \
-    CONFIG_TECLA_BATTERY_MID_THRESHOLD_PERCENT >= \
-    CONFIG_TECLA_BATTERY_HIGH_THRESHOLD_PERCENT
-#error "Los cortes de batería deben cumplir: bajo < medio < alto"
-#endif
-
-#if CONFIG_TECLA_BATTERY_HIGH_INTERVAL_SECONDS != 600 && \
-    CONFIG_TECLA_BATTERY_HIGH_INTERVAL_SECONDS != 1200 && \
-    CONFIG_TECLA_BATTERY_HIGH_INTERVAL_SECONDS != 2400 && \
-    CONFIG_TECLA_BATTERY_HIGH_INTERVAL_SECONDS != 3600
-#error "El intervalo de batería alta debe ser 10, 20, 40 o 60 minutos"
-#endif
-#if CONFIG_TECLA_BATTERY_MID_INTERVAL_SECONDS != 600 && \
-    CONFIG_TECLA_BATTERY_MID_INTERVAL_SECONDS != 1200 && \
-    CONFIG_TECLA_BATTERY_MID_INTERVAL_SECONDS != 2400 && \
-    CONFIG_TECLA_BATTERY_MID_INTERVAL_SECONDS != 3600
-#error "El intervalo de batería media debe ser 10, 20, 40 o 60 minutos"
-#endif
-#if CONFIG_TECLA_BATTERY_LOW_INTERVAL_SECONDS != 600 && \
-    CONFIG_TECLA_BATTERY_LOW_INTERVAL_SECONDS != 1200 && \
-    CONFIG_TECLA_BATTERY_LOW_INTERVAL_SECONDS != 2400 && \
-    CONFIG_TECLA_BATTERY_LOW_INTERVAL_SECONDS != 3600
-#error "El intervalo de batería baja debe ser 10, 20, 40 o 60 minutos"
-#endif
-#if CONFIG_TECLA_BATTERY_CRITICAL_INTERVAL_SECONDS != 600 && \
-    CONFIG_TECLA_BATTERY_CRITICAL_INTERVAL_SECONDS != 1200 && \
-    CONFIG_TECLA_BATTERY_CRITICAL_INTERVAL_SECONDS != 2400 && \
-    CONFIG_TECLA_BATTERY_CRITICAL_INTERVAL_SECONDS != 3600
-#error "El intervalo de batería crítica debe ser 10, 20, 40 o 60 minutos"
-#endif
-
-#if CONFIG_TECLA_BATTERY_HIGH_INTERVAL_SECONDS > \
-    CONFIG_TECLA_BATTERY_MID_INTERVAL_SECONDS || \
-    CONFIG_TECLA_BATTERY_MID_INTERVAL_SECONDS > \
-    CONFIG_TECLA_BATTERY_LOW_INTERVAL_SECONDS || \
-    CONFIG_TECLA_BATTERY_LOW_INTERVAL_SECONDS > \
-    CONFIG_TECLA_BATTERY_CRITICAL_INTERVAL_SECONDS
-#error "La frecuencia no puede aumentar cuando la batería está más baja"
-#endif
+// Los valores de fábrica sirven de respaldo si los de menuconfig no son
+// coherentes (cortes no crecientes o intervalos fuera de 30-65535 s o que
+// bajan con la batería); battery_cadence.c los aplica en ese caso.
+#define TECLA_BATTERY_FACTORY_HIGH_THRESHOLD_PERCENT 50
+#define TECLA_BATTERY_FACTORY_MID_THRESHOLD_PERCENT 25
+#define TECLA_BATTERY_FACTORY_LOW_THRESHOLD_PERCENT 10
+#define TECLA_BATTERY_FACTORY_HIGH_INTERVAL_SECONDS 600
+#define TECLA_BATTERY_FACTORY_MID_INTERVAL_SECONDS 1200
+#define TECLA_BATTERY_FACTORY_LOW_INTERVAL_SECONDS 2400
+#define TECLA_BATTERY_FACTORY_CRITICAL_INTERVAL_SECONDS 3600
+#define TECLA_BATTERY_FACTORY_FIXED_POWER_INTERVAL_SECONDS 30
+#define TECLA_BATTERY_FACTORY_NO_BATTERY_INTERVAL_SECONDS 30
 
 #endif
