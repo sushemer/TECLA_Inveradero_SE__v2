@@ -118,6 +118,8 @@ static void leer_canal(uint8_t canal)
         estado = "SIN CALIBRAR (ajuste seco/mojado en menuconfig)";
     } else if (mediana > (float)seco + CONFIG_PRUEBA_ADS_SECO_MARGEN_MV) {
         estado = "FUERA DE RANGO: más seco que la calibración (¿sonda al aire o entrada flotante?)";
+    } else if (mediana < (float)mojado - 200.0f) {
+        estado = "SIN SONDA o entrada flotante (sin pull-down)";
     } else if (mediana < (float)mojado) {
         estado = "FUERA DE RANGO: más mojado que la calibración";
     } else {
