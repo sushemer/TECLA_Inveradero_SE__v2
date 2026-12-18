@@ -8,6 +8,7 @@
 #include <stdint.h>
 #include <stdio.h>
 
+#include "driver/gpio.h"
 #include "driver/i2c.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
@@ -28,6 +29,9 @@ static const char *TAG = "prueba_ads";
 #define CFG_BASE (0x8000U | 0x0200U | 0x0100U | 0x0080U | 0x0003U)
 #define MAX_MUESTRAS 16U
 
+/* Dirección en uso: la configurada o la que conteste en 0x48-0x4B. */
+static uint8_t s_dir = CONFIG_PRUEBA_ADS_DIRECCION;
+
 static const uint16_t s_seco_mv[4] = {
     CONFIG_PRUEBA_ADS_A0_SECO_MV, CONFIG_PRUEBA_ADS_A1_SECO_MV,
     CONFIG_PRUEBA_ADS_A2_SECO_MV, CONFIG_PRUEBA_ADS_A3_SECO_MV,
@@ -40,7 +44,7 @@ static const uint16_t s_mojado_mv[4] = {
 static esp_err_t escribir_registro(uint8_t reg, uint16_t valor)
 {
     const uint8_t bytes[] = {reg, (uint8_t)(valor >> 8), (uint8_t)valor};
-    return i2c_master_write_to_device(I2C_PUERTO, CONFIG_PRUEBA_ADS_DIRECCION,
+    return i2c_master_write_to_device(I2C_PUERTO, s_dir,
         bytes, sizeof(bytes), pdMS_TO_TICKS(I2C_TIMEOUT_MS));
 }
 
@@ -48,7 +52,7 @@ static esp_err_t leer_registro(uint8_t reg, uint16_t *valor)
 {
     uint8_t bytes[2] = {0};
     const esp_err_t err = i2c_master_write_read_device(I2C_PUERTO,
-        CONFIG_PRUEBA_ADS_DIRECCION, &reg, 1, bytes, sizeof(bytes),
+        s_dir, &reg, 1, bytes, sizeof(bytes),
         pdMS_TO_TICKS(I2C_TIMEOUT_MS));
     if (err == ESP_OK) *valor = (uint16_t)(((uint16_t)bytes[0] << 8) | bytes[1]);
     return err;
@@ -130,8 +134,76 @@ static void leer_canal(uint8_t canal)
     }
 }
 
+static bool contesta(uint8_t dir)
+{
+    i2c_cmd_handle_t cmd = i2c_cmd_link_create();
+    i2c_master_start(cmd);
+    i2c_master_write_byte(cmd, (uint8_t)(dir << 1) | I2C_MASTER_WRITE, true);
+    i2c_master_stop(cmd);
+    const esp_err_t err = i2c_master_cmd_begin(I2C_PUERTO, cmd, pdMS_TO_TICKS(I2C_TIMEOUT_MS));
+    i2c_cmd_link_delete(cmd);
+    return err == ESP_OK;
+}
+
+/* Antes de instalar el I2C: con pull-up, una línea sana en reposo lee ALTO. */
+static void revisar_lineas(void)
+{
+    const int pines[2] = {CONFIG_PRUEBA_ADS_SDA_GPIO, CONFIG_PRUEBA_ADS_SCL_GPIO};
+    const char *nombres[2] = {"SDA", "SCL"};
+    for (int i = 0; i < 2; ++i) {
+        gpio_reset_pin((gpio_num_t)pines[i]);
+        gpio_set_direction((gpio_num_t)pines[i], GPIO_MODE_INPUT);
+        gpio_set_pull_mode((gpio_num_t)pines[i], GPIO_PULLUP_ONLY);
+    }
+    vTaskDelay(pdMS_TO_TICKS(5));
+    for (int i = 0; i < 2; ++i) {
+        const int nivel = gpio_get_level((gpio_num_t)pines[i]);
+        if (nivel) {
+            ESP_LOGI(TAG, "%s (GPIO%d) en reposo: ALTO (correcto)", nombres[i], pines[i]);
+        } else {
+            ESP_LOGE(TAG, "%s (GPIO%d) en reposo: BAJO. La línea está en corto a GND, trabada por el ADS o el módulo sin alimentación. Revise cableado y 3V3.",
+                nombres[i], pines[i]);
+        }
+    }
+}
+
+static void escanear_bus(void)
+{
+    int encontrados = 0;
+    char lista[200] = "";
+    size_t usado = 0;
+    for (uint8_t dir = 0x03; dir <= 0x77; ++dir) {
+        if (!contesta(dir)) continue;
+        ++encontrados;
+        if (usado < sizeof(lista) - 6)
+            usado += (size_t)snprintf(lista + usado, sizeof(lista) - usado, " 0x%02X", dir);
+    }
+    if (encontrados)
+        ESP_LOGI(TAG, "Escaneo I2C: %d dispositivo(s) responden:%s", encontrados, lista);
+    else
+        ESP_LOGE(TAG, "Escaneo I2C: NINGÚN dispositivo responde (0x03-0x77). Revise 3V3, GND, SDA y SCL.");
+}
+
+static void elegir_direccion(void)
+{
+    if (contesta(s_dir)) {
+        ESP_LOGI(TAG, "ADS1115 responde en 0x%02X", s_dir);
+        return;
+    }
+    for (uint8_t dir = 0x48; dir <= 0x4B; ++dir) {
+        if (dir != s_dir && contesta(dir)) {
+            ESP_LOGW(TAG, "No responde en 0x%02X pero sí en 0x%02X; se usará 0x%02X (revise el pin ADDR: GND=0x48, VDD=0x49, SDA=0x4A, SCL=0x4B)",
+                s_dir, dir, dir);
+            s_dir = dir;
+            return;
+        }
+    }
+    ESP_LOGE(TAG, "Ninguna dirección del ADS1115 (0x48-0x4B) responde");
+}
+
 void app_main(void)
 {
+    revisar_lineas();
     const i2c_config_t cfg = {
         .mode = I2C_MODE_MASTER,
         .sda_io_num = CONFIG_PRUEBA_ADS_SDA_GPIO,
@@ -142,8 +214,10 @@ void app_main(void)
     };
     ESP_ERROR_CHECK(i2c_param_config(I2C_PUERTO, &cfg));
     ESP_ERROR_CHECK(i2c_driver_install(I2C_PUERTO, I2C_MODE_MASTER, 0, 0, 0));
+    escanear_bus();
+    elegir_direccion();
     ESP_LOGI(TAG, "ADS1115 en 0x%02X, SDA GPIO%d, SCL GPIO%d; %d muestras por canal; lectura cada %d s",
-        CONFIG_PRUEBA_ADS_DIRECCION, CONFIG_PRUEBA_ADS_SDA_GPIO,
+        s_dir, CONFIG_PRUEBA_ADS_SDA_GPIO,
         CONFIG_PRUEBA_ADS_SCL_GPIO, CONFIG_PRUEBA_ADS_MUESTRAS,
         CONFIG_PRUEBA_ADS_INTERVALO_S);
 
@@ -152,7 +226,7 @@ void app_main(void)
         const esp_err_t err = leer_registro(REG_CONFIG, &cfg_actual);
         if (err != ESP_OK) {
             ESP_LOGE(TAG, "Ronda %lu: el ADS1115 NO RESPONDE en 0x%02X (%s). Revise 3V3, GND, SDA→GPIO%d, SCL→GPIO%d y ADDR→GND. No es un problema de sonda.",
-                (unsigned long)ronda, CONFIG_PRUEBA_ADS_DIRECCION, esp_err_to_name(err),
+                (unsigned long)ronda, s_dir, esp_err_to_name(err),
                 CONFIG_PRUEBA_ADS_SDA_GPIO, CONFIG_PRUEBA_ADS_SCL_GPIO);
         } else {
             ESP_LOGI(TAG, "---- Ronda %lu ----", (unsigned long)ronda);
