@@ -6,9 +6,14 @@ el % de humedad y si la lectura es válida.
 
 La conversión a mV, la estimación del % y la validación son **las mismas del nodo**
 (se compilan desde `firmware/nodo/src/sensors`): una lectura vale solo si está entre
-el valor mojado y el valor seco + margen (150 mV). Valores por defecto de calibración
-para los 4 canales: seco 2596 mV / mojado 925 mV, iguales a `sdkconfig.node4`
-(medidos en el banco del 7-dic, ver `Pruebas/Resultados/Nodo4_SEN0193_2026-12-07.md`).
+el valor mojado y el valor seco + margen (150 mV). La calibración se guarda **sin resistencia**
+(por defecto seco 2740 mV / mojado 990 mV, medidos con las 4 sondas sin pull-down).
+
+## Pull-down y Voc
+Con un pull-down R (por defecto 47 kΩ) la sonda mide menos (seco ≈1604, mojado ≈710 mV).
+El programa estima la Voc (lo que mediría sin resistencia) con Rs = a + b·Voc
+(a = 10270 Ω, b = 8.37 Ω/mV): Voc = Vmed·(R + a) / (R − Vmed·b), y calcula el % y su
+validez sobre la Voc. "Sin sonda" se decide con los mV medidos. Con R = 0 no compensa.
 
 ## Hardware
 ESP32 WROOM DevKit. ADS1115 **a 3V3** (nunca 5 V): VDD→3V3, GND→GND, SDA→GPIO32,
@@ -16,8 +21,8 @@ SCL→GPIO33, ADDR→GND (0x48). Sondas a 3V3, AOUT→A0…A3.
 
 ## Configurar (intervalo, pines, calibración)
 `idf.py -B build-prueba-ads menuconfig` → **Prueba ADS1115 + SEN0193**:
-intervalo en segundos (por defecto 5), muestras por canal, pines, dirección y
-seco/mojado de cada canal.
+intervalo en segundos (por defecto 5), muestras por canal, pines, dirección,
+**Resistencia de pull-down (Ω)** y seco/mojado de cada canal.
 
 ## Compilar y flashear (PowerShell)
 ```

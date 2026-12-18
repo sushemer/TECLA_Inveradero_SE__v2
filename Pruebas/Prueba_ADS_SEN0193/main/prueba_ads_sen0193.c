@@ -17,6 +17,7 @@
 
 #include "ads1115_conversion.h"
 #include "sensor_validation.h"
+#include "sen0193_pulldown.h"
 
 static const char *TAG = "prueba_ads";
 
@@ -31,6 +32,12 @@ static const char *TAG = "prueba_ads";
 
 /* Dirección en uso: la configurada o la que conteste en 0x48-0x4B. */
 static uint8_t s_dir = CONFIG_PRUEBA_ADS_DIRECCION;
+
+static const tecla_sen0193_pulldown_t s_modelo = {
+    .pulldown_ohms = CONFIG_PRUEBA_ADS_PULLDOWN_OHMS,
+    .rs_base_ohms = CONFIG_PRUEBA_ADS_RS_BASE_OHMS,
+    .rs_slope_milliohm_per_mv = CONFIG_PRUEBA_ADS_RS_SLOPE_MILLIOHM_PER_MV,
+};
 
 static const uint16_t s_seco_mv[4] = {
     CONFIG_PRUEBA_ADS_A0_SECO_MV, CONFIG_PRUEBA_ADS_A1_SECO_MV,
@@ -107,6 +114,14 @@ static void leer_canal(uint8_t canal)
     const uint16_t seco = s_seco_mv[canal];
     const uint16_t mojado = s_mojado_mv[canal];
 
+    /* Voc: lo que mediría la sonda sin el pull-down. El % y su validez se
+     * calculan sobre la Voc; la detección de "sin sonda" usa los mV medidos. */
+    float voc = -1.0f;
+    const bool voc_valida = tecla_sen0193_voc_desde_medido(&s_modelo, mediana, &voc);
+    float seco_ef = (float)seco, mojado_ef = (float)mojado;
+    (void)tecla_sen0193_medido_desde_voc(&s_modelo, (float)seco, &seco_ef);
+    (void)tecla_sen0193_medido_desde_voc(&s_modelo, (float)mojado, &mojado_ef);
+
     const char *estado;
     float pct = 0.0f;
     bool pct_valido = false;
@@ -116,23 +131,27 @@ static void leer_canal(uint8_t canal)
         estado = "AMBIGUO (ni sonda ni entrada vacía clara)";
     } else if (seco == 0U || mojado == 0U || seco <= mojado) {
         estado = "SIN CALIBRAR (ajuste seco/mojado en menuconfig)";
-    } else if (mediana > (float)seco + CONFIG_PRUEBA_ADS_SECO_MARGEN_MV) {
-        estado = "FUERA DE RANGO: más seco que la calibración (¿sonda al aire o entrada flotante?)";
-    } else if (mediana < (float)mojado - 200.0f) {
+    } else if (mediana < mojado_ef - 200.0f) {
         estado = "SIN SONDA o entrada flotante (sin pull-down)";
-    } else if (mediana < (float)mojado) {
+    } else if (!voc_valida) {
+        estado = "NO VÁLIDA: el modelo del pull-down no da una Voc (revise R, a y b)";
+    } else if (voc > (float)seco + CONFIG_PRUEBA_ADS_SECO_MARGEN_MV) {
+        estado = "FUERA DE RANGO: más seco que la calibración (¿sonda al aire o entrada flotante?)";
+    } else if (voc < (float)mojado) {
         estado = "FUERA DE RANGO: más mojado que la calibración";
     } else {
-        pct_valido = tecla_sen0193_porcentaje_validado(mediana, seco, mojado,
+        pct_valido = tecla_sen0193_porcentaje_validado(voc, seco, mojado,
             CONFIG_PRUEBA_ADS_SECO_MARGEN_MV, true, true, &pct);
         estado = pct_valido ? "VÁLIDA" : "NO VÁLIDA";
     }
     if (pct_valido) {
-        ESP_LOGI(TAG, "A%u: %7.1f mV (min %.1f, max %.1f, rango %.1f) | humedad %5.1f %% | %s | seco %u / mojado %u",
-            canal, mediana, muestras[0], muestras[n - 1], rango, pct, estado, seco, mojado);
+        ESP_LOGI(TAG, "A%u: medido %7.1f mV (min %.1f, max %.1f, rango %.1f) | Voc %7.1f mV | humedad %5.1f %% | %s | calib. sin R %u/%u, con R=%lu Ω %.0f/%.0f mV",
+            canal, mediana, muestras[0], muestras[n - 1], rango, voc, pct, estado,
+            seco, mojado, (unsigned long)s_modelo.pulldown_ohms, seco_ef, mojado_ef);
     } else {
-        ESP_LOGW(TAG, "A%u: %7.1f mV (min %.1f, max %.1f, rango %.1f) | humedad  --   | %s | seco %u / mojado %u",
-            canal, mediana, muestras[0], muestras[n - 1], rango, estado, seco, mojado);
+        ESP_LOGW(TAG, "A%u: medido %7.1f mV (min %.1f, max %.1f, rango %.1f) | Voc %7.1f mV | humedad  --   | %s | calib. sin R %u/%u, con R=%lu Ω %.0f/%.0f mV",
+            canal, mediana, muestras[0], muestras[n - 1], rango, voc, estado,
+            seco, mojado, (unsigned long)s_modelo.pulldown_ohms, seco_ef, mojado_ef);
     }
 }
 

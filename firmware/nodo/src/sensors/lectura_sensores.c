@@ -12,6 +12,7 @@
 #include "sensor_validation.h"
 #include "ads1115.h"
 #include "soil_moisture_estimator.h"
+#include "sen0193_pulldown.h"
 
 #ifndef CONFIG_TECLA_NODE_SEN0193_SAMPLE_COUNT
 #define CONFIG_TECLA_NODE_SEN0193_SAMPLE_COUNT 5
@@ -54,6 +55,18 @@ static const bool s_pull_down_47k_por_canal[TECLA_ADS1115_CHANNEL_COUNT] = {
     CONFIG_TECLA_NODE_ADS1115_A2_PULLDOWN_47K,
     CONFIG_TECLA_NODE_ADS1115_A3_PULLDOWN_47K,
 };
+
+/* Pull-down del canal: el valor en Ω es común; cada canal declara si lo tiene. */
+static tecla_sen0193_pulldown_t sen0193_modelo_canal(uint8_t channel)
+{
+    return (tecla_sen0193_pulldown_t){
+        .pulldown_ohms = s_pull_down_47k_por_canal[channel]
+            ? (uint32_t)CONFIG_TECLA_NODE_SEN0193_PULLDOWN_OHMS : 0U,
+        .rs_base_ohms = (uint32_t)CONFIG_TECLA_NODE_SEN0193_RS_BASE_OHMS,
+        .rs_slope_milliohm_per_mv =
+            (uint32_t)CONFIG_TECLA_NODE_SEN0193_RS_SLOPE_MILLIOHM_PER_MV,
+    };
+}
 
 static const uint16_t s_sen0193_seco_mv_por_canal[TECLA_ADS1115_CHANNEL_COUNT] = {
     CONFIG_TECLA_NODE_SEN0193_A0_DRY_MILLIVOLTS,
@@ -440,10 +453,22 @@ esp_err_t tecla_leer_sensores(
                 s_sen0193_seco_mv_por_canal[channel] >
                     s_sen0193_mojado_mv_por_canal[channel] &&
                 s_sen0193_mojado_mv_por_canal[channel] > 0U;
+            /* El % y su validez se calculan sobre la Voc estimada (sin el
+             * pull-down); la detección de sonda sigue usando los mV medidos. */
+            const tecla_sen0193_pulldown_t modelo = sen0193_modelo_canal(channel);
+            float voc_mv = -1.0f;
+            const bool voc_valida =
+                tecla_sen0193_voc_desde_medido(&modelo, median_mv, &voc_mv);
+            float seco_efectivo_mv = (float)s_sen0193_seco_mv_por_canal[channel];
+            float mojado_efectivo_mv = (float)s_sen0193_mojado_mv_por_canal[channel];
+            (void)tecla_sen0193_medido_desde_voc(&modelo,
+                (float)s_sen0193_seco_mv_por_canal[channel], &seco_efectivo_mv);
+            (void)tecla_sen0193_medido_desde_voc(&modelo,
+                (float)s_sen0193_mojado_mv_por_canal[channel], &mojado_efectivo_mv);
             float percent = 0.0f;
             const bool soil_percent_enabled =
-                s_pull_down_47k_por_canal[channel] &&
-                tecla_sen0193_porcentaje_validado(median_mv,
+                s_pull_down_47k_por_canal[channel] && voc_valida &&
+                tecla_sen0193_porcentaje_validado(voc_mv,
                     s_sen0193_seco_mv_por_canal[channel],
                     s_sen0193_mojado_mv_por_canal[channel],
                     CONFIG_TECLA_NODE_SEN0193_DRY_MARGIN_MILLIVOLTS,
@@ -479,20 +504,27 @@ esp_err_t tecla_leer_sensores(
                     ? "calibration_presence_not_confirmed"
                     : electrical_state != SEN0193_ESTADO_ANALOG_SIGNAL
                         ? "electrical_state_not_stable_analog"
-                        : median_mv < (float)s_sen0193_mojado_mv_por_canal[channel]
+                        : !voc_valida
+                        ? "pulldown_compensation_invalid"
+                        : voc_mv < (float)s_sen0193_mojado_mv_por_canal[channel]
                             ? "below_calibrated_wet_endpoint"
-                            : median_mv > (float)s_sen0193_seco_mv_por_canal[channel]
+                            : voc_mv > (float)s_sen0193_seco_mv_por_canal[channel]
                                 ? "above_calibrated_dry_endpoint"
                                 : "percentage_validation_failed";
             if (soil_percent_enabled) {
                 ESP_LOGI(ETIQUETA,
-                    "cycle=%lu channel=A%u discarded_mux=%s raw_counts=%s samples=%u/%u median_mV=%.2f range_mV=%.2f..%.2f connection_hint=%s state=%s stable=%s candidate=%s persistence=%u/%u pull_down_47k=%s reason=\"%s\" report=soil_percent percent=%.2f telemetry_health=%u telemetry_value=%.2f",
+                    "cycle=%lu channel=A%u discarded_mux=%s raw_counts=%s samples=%u/%u median_mV=%.2f range_mV=%.2f..%.2f voc_mV=%.2f calib_voc_mV=%u/%u effective_with_R_mV=%.0f/%.0f pulldown_ohms=%lu connection_hint=%s state=%s stable=%s candidate=%s persistence=%u/%u pull_down_47k=%s reason=\"%s\" report=soil_percent percent=%.2f telemetry_health=%u telemetry_value=%.2f",
                     (unsigned long)s_ciclo_sen0193, (unsigned)channel,
                     samples.mux_change_discarded ? "yes" : "no",
                     raw_counts, (unsigned)samples.sample_count,
                     (unsigned)samples.requested_count, median_mv,
                     samples.minimum_millivolts,
                     samples.maximum_millivolts,
+                    voc_mv,
+                    (unsigned)s_sen0193_seco_mv_por_canal[channel],
+                    (unsigned)s_sen0193_mojado_mv_por_canal[channel],
+                    seco_efectivo_mv, mojado_efectivo_mv,
+                    (unsigned long)modelo.pulldown_ohms,
                     connection_hint,
                     sen0193_nombre_estado(electrical_state),
                     sen0193_nombre_estado(persist->estable),
@@ -503,13 +535,18 @@ esp_err_t tecla_leer_sensores(
                     reason, percent, (unsigned)telemetry_health, telemetry_value);
             } else {
                 ESP_LOGW(ETIQUETA,
-                    "cycle=%lu channel=A%u discarded_mux=%s raw_counts=%s samples=%u/%u median_mV=%.2f range_mV=%.2f..%.2f connection_hint=%s state=%s stable=%s candidate=%s persistence=%u/%u pull_down_47k=%s reason=\"%s\" report=%s percent=not_sent telemetry_health=%u telemetry_value=-1 (sentinel; no es humedad) diagnostic_mV=%.2f gateway_local_only=%s",
+                    "cycle=%lu channel=A%u discarded_mux=%s raw_counts=%s samples=%u/%u median_mV=%.2f range_mV=%.2f..%.2f voc_mV=%.2f calib_voc_mV=%u/%u effective_with_R_mV=%.0f/%.0f pulldown_ohms=%lu connection_hint=%s state=%s stable=%s candidate=%s persistence=%u/%u pull_down_47k=%s reason=\"%s\" report=%s percent=not_sent telemetry_health=%u telemetry_value=-1 (sentinel; no es humedad) diagnostic_mV=%.2f gateway_local_only=%s",
                     (unsigned long)s_ciclo_sen0193, (unsigned)channel,
                     samples.mux_change_discarded ? "yes" : "no",
                     raw_counts, (unsigned)samples.sample_count,
                     (unsigned)samples.requested_count, median_mv,
                     samples.minimum_millivolts,
                     samples.maximum_millivolts,
+                    voc_mv,
+                    (unsigned)s_sen0193_seco_mv_por_canal[channel],
+                    (unsigned)s_sen0193_mojado_mv_por_canal[channel],
+                    seco_efectivo_mv, mojado_efectivo_mv,
+                    (unsigned long)modelo.pulldown_ohms,
                     connection_hint,
                     sen0193_nombre_estado(electrical_state),
                     sen0193_nombre_estado(persist->estable),

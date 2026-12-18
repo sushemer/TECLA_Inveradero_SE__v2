@@ -134,6 +134,30 @@ config TECLA_NODE_SEN0193_DRY_MARGIN_MILLIVOLTS
 	  cubrir la variación observada del ADS1115. El porcentaje se limita a 0 %
 	  dentro de esta banda. No modifica la calibración ni confirma conexión física.
 
+config TECLA_NODE_SEN0193_PULLDOWN_OHMS
+	int "Resistencia de pull-down (Ω), 0 = ninguna"
+	depends on TECLA_NODE_SENSOR_SEN0193
+	range 0 1000000
+	default 47000
+	help
+	  Valor del pull-down instalado en los canales marcados abajo como "pull-down
+	  externo instalado". Con un valor distinto de 0, el porcentaje se calcula
+	  sobre el voltaje equivalente sin resistencia (Voc), con el modelo
+	  Rs = a + b·Voc de la salida de la sonda. La calibración seco/mojado se
+	  guarda SIN resistencia. Con 0 no se compensa nada.
+
+config TECLA_NODE_SEN0193_RS_BASE_OHMS
+	int "Modelo de la sonda: a de Rs = a + b·Voc (Ω)"
+	depends on TECLA_NODE_SENSOR_SEN0193
+	range 0 1000000
+	default 10270
+
+config TECLA_NODE_SEN0193_RS_SLOPE_MILLIOHM_PER_MV
+	int "Modelo de la sonda: b de Rs = a + b·Voc (mΩ por mV; 8370 = 8.37 Ω/mV)"
+	depends on TECLA_NODE_SENSOR_SEN0193
+	range 0 1000000
+	default 8370
+
 config TECLA_NODE_SEN0193_CLASSIFIER_HYSTERESIS_MILLIVOLTS
 	int "Histéresis eléctrica experimental (mV)"
 	depends on TECLA_NODE_SENSOR_SEN0193
@@ -153,54 +177,58 @@ config TECLA_NODE_SEN0193_STATE_PERSISTENCE_CYCLES
 	  consecutivos antes de actualizar el estado estable del canal.
 
 config TECLA_NODE_ADS1115_A0_PULLDOWN_47K
-	bool "A0: instalar pull-down externo de 47 kOhm"
+	bool "A0: pull-down externo instalado (valor en \"Resistencia de pull-down\")"
 	depends on TECLA_NODE_SENSOR_SEN0193
 	default y if IDF_TARGET_ESP32
 	help
-	  Active solo si hay una resistencia de 47 kOhm entre A0 y GND común,
+	  Active solo si hay una resistencia entre A0 y GND común (su valor en Ω
+	  se configura en "Resistencia de pull-down"),
 	  en paralelo con AOUT. El firmware no verifica físicamente el resistor.
 
 config TECLA_NODE_ADS1115_A1_PULLDOWN_47K
-	bool "A1: instalar pull-down externo de 47 kOhm"
+	bool "A1: pull-down externo instalado (valor en \"Resistencia de pull-down\")"
 	depends on TECLA_NODE_SENSOR_SEN0193
 	default y if IDF_TARGET_ESP32
 	help
-	  Active solo si hay una resistencia de 47 kOhm entre A1 y GND común,
+	  Active solo si hay una resistencia entre A1 y GND común (su valor en Ω
+	  se configura en "Resistencia de pull-down"),
 	  en paralelo con AOUT. El firmware no verifica físicamente el resistor.
 
 config TECLA_NODE_ADS1115_A2_PULLDOWN_47K
-	bool "A2: instalar pull-down externo de 47 kOhm"
+	bool "A2: pull-down externo instalado (valor en \"Resistencia de pull-down\")"
 	depends on TECLA_NODE_SENSOR_SEN0193
 	default y if IDF_TARGET_ESP32
 	help
-	  Active solo si hay una resistencia de 47 kOhm entre A2 y GND común,
+	  Active solo si hay una resistencia entre A2 y GND común (su valor en Ω
+	  se configura en "Resistencia de pull-down"),
 	  en paralelo con AOUT. El firmware no verifica físicamente el resistor.
 
 config TECLA_NODE_ADS1115_A3_PULLDOWN_47K
-	bool "A3: instalar pull-down externo de 47 kOhm"
+	bool "A3: pull-down externo instalado (valor en \"Resistencia de pull-down\")"
 	depends on TECLA_NODE_SENSOR_SEN0193
 	default y if IDF_TARGET_ESP32
 	help
-	  Active solo si hay una resistencia de 47 kOhm entre A3 y GND común,
+	  Active solo si hay una resistencia entre A3 y GND común (su valor en Ω
+	  se configura en "Resistencia de pull-down"),
 	  en paralelo con AOUT. El firmware no verifica físicamente el resistor.
 
 config TECLA_NODE_SEN0193_A0_DRY_MILLIVOLTS
 	int "A0: calibración individual al aire/seco (mV; 0 = sin calibrar)"
 	depends on TECLA_NODE_SENSOR_SEN0193
 	range 0 3299
-	default 2596 if IDF_TARGET_ESP32
+	default 2740 if IDF_TARGET_ESP32
 	help
-	  Registre la lectura de esta misma sonda en este canal y con el resistor
-	  definitivo. Debe ser mayor que su referencia mojada.
+	  Lectura de esta sonda al aire SIN pull-down (Voc). Con pull-down, el
+	  firmware convierte la lectura a Voc antes de compararla. Debe ser mayor
+	  que su referencia mojada.
 
 config TECLA_NODE_SEN0193_A0_WET_MILLIVOLTS
 	int "A0: calibración individual mojado (mV; 0 = sin calibrar)"
 	depends on TECLA_NODE_SENSOR_SEN0193
 	range 0 3299
-	default 925 if IDF_TARGET_ESP32
+	default 990 if IDF_TARGET_ESP32
 	help
-	  Use la lectura de la misma sonda en agua, sin mojar la electrónica, en el
-	  mismo canal y con el resistor definitivo.
+	  Lectura de esta sonda en agua (sin mojar la electrónica) SIN pull-down (Voc).
 
 config TECLA_NODE_SEN0193_A0_PRESENCE_VALIDATED
 	bool "A0: separación entre entrada vacía y sonda validada"
@@ -215,13 +243,13 @@ config TECLA_NODE_SEN0193_A1_DRY_MILLIVOLTS
 	int "A1: calibración individual al aire/seco (mV; 0 = sin calibrar)"
 	depends on TECLA_NODE_SENSOR_SEN0193
 	range 0 3299
-	default 2596 if IDF_TARGET_ESP32
+	default 2740 if IDF_TARGET_ESP32
 
 config TECLA_NODE_SEN0193_A1_WET_MILLIVOLTS
 	int "A1: calibración individual mojado (mV; 0 = sin calibrar)"
 	depends on TECLA_NODE_SENSOR_SEN0193
 	range 0 3299
-	default 925 if IDF_TARGET_ESP32
+	default 990 if IDF_TARGET_ESP32
 
 config TECLA_NODE_SEN0193_A1_PRESENCE_VALIDATED
 	bool "A1: separación entre entrada vacía y sonda validada"
@@ -236,13 +264,13 @@ config TECLA_NODE_SEN0193_A2_DRY_MILLIVOLTS
 	int "A2: calibración individual al aire/seco (mV; 0 = sin calibrar)"
 	depends on TECLA_NODE_SENSOR_SEN0193
 	range 0 3299
-	default 2596 if IDF_TARGET_ESP32
+	default 2740 if IDF_TARGET_ESP32
 
 config TECLA_NODE_SEN0193_A2_WET_MILLIVOLTS
 	int "A2: calibración individual mojado (mV; 0 = sin calibrar)"
 	depends on TECLA_NODE_SENSOR_SEN0193
 	range 0 3299
-	default 925 if IDF_TARGET_ESP32
+	default 990 if IDF_TARGET_ESP32
 
 config TECLA_NODE_SEN0193_A2_PRESENCE_VALIDATED
 	bool "A2: separación entre entrada vacía y sonda validada"
@@ -257,13 +285,13 @@ config TECLA_NODE_SEN0193_A3_DRY_MILLIVOLTS
 	int "A3: calibración individual al aire/seco (mV; 0 = sin calibrar)"
 	depends on TECLA_NODE_SENSOR_SEN0193
 	range 0 3299
-	default 2596 if IDF_TARGET_ESP32
+	default 2740 if IDF_TARGET_ESP32
 
 config TECLA_NODE_SEN0193_A3_WET_MILLIVOLTS
 	int "A3: calibración individual mojado (mV; 0 = sin calibrar)"
 	depends on TECLA_NODE_SENSOR_SEN0193
 	range 0 3299
-	default 925 if IDF_TARGET_ESP32
+	default 990 if IDF_TARGET_ESP32
 
 config TECLA_NODE_SEN0193_A3_PRESENCE_VALIDATED
 	bool "A3: separación entre entrada vacía y sonda validada"

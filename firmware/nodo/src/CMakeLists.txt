@@ -2,6 +2,7 @@ set(tecla_node_sources
     "app/app_main.c" "sensors/lectura_sensores.c" "sensors/sensor_validation.c"
     "sensors/promedio_lecturas.c"
     "sensors/ads1115.c" "sensors/ads1115_conversion.c" "sensors/soil_moisture_estimator.c"
+    "sensors/sen0193_pulldown.c"
     "power/battery_estimator.c" "power/battery_adc_espidf.c"
     "sensors/veml7700.c" "configuracion/configuracion_remota.c"
     "power/retry_policy.c"

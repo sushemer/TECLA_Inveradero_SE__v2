@@ -8,6 +8,7 @@ idf_component_register(
         "${NODO_SENSORES}/ads1115_conversion.c"
         "${NODO_SENSORES}/soil_moisture_estimator.c"
         "${NODO_SENSORES}/sensor_validation.c"
+        "${NODO_SENSORES}/sen0193_pulldown.c"
     INCLUDE_DIRS "." "${NODO_SENSORES}" "${COMUN_PROTOCOLO}"
     PRIV_REQUIRES driver esp_timer log
 )
