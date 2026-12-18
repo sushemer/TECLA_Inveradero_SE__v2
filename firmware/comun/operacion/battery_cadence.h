@@ -12,8 +12,10 @@ typedef struct {
     uint32_t mid_interval_seconds;
     uint32_t low_interval_seconds;
     uint32_t critical_interval_seconds;
-    // Nodos con CORRIENTE_DIRECTA o sin lectura válida de batería.
+    // Nodos con CORRIENTE_DIRECTA en el manifiesto.
     uint32_t fixed_power_interval_seconds;
+    // Nodos de batería que no informan una lectura válida.
+    uint32_t no_battery_interval_seconds;
 } tecla_battery_cadence_config_t;
 
 #define TECLA_BATTERY_CADENCE_MIN_SECONDS 30U
@@ -54,8 +56,9 @@ bool tecla_battery_cadence_plan_with_config(bool operational,
     tecla_battery_cadence_plan_t *plan_out);
 
 // Cadencia que decide el gateway con su configuración local: el intervalo del
-// nivel de batería tal cual, o el de corriente directa si el nodo tiene
-// alimentación fija o no informó una batería válida. No depende del manifiesto.
+// nivel de batería tal cual, el de corriente directa si el nodo tiene
+// alimentación fija, o el de "sin batería" si no informó una batería válida.
+// No depende del intervalo del manifiesto.
 bool tecla_battery_cadence_local_interval(
     const tecla_battery_cadence_config_t *config, bool fixed_power,
     bool battery_percent_valid, float battery_percent,

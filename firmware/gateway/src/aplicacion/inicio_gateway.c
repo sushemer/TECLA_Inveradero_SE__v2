@@ -3133,10 +3133,14 @@ static void procesar_v3_gateway(void *arg)
                 if (status_err != ESP_OK && status_err != ESP_ERR_NOT_FOUND)
                     ESP_LOGW(TAG, "No se registró instrucción local del nodo %lu (%s)",
                         (unsigned long)typed_header.firmware_node_id, esp_err_to_name(status_err));
-                ESP_LOGI(TAG, "Gateway respondió al nodo %lu despierto: %s; próximo despertar en %lu s (seq %lu)",
+                ESP_LOGI(TAG, "Gateway respondió al nodo %lu despierto: %s; próximo despertar en %lu s por %s (seq %lu)",
                     (unsigned long)typed_header.firmware_node_id,
                     request_sample ? "solicitar lectura" : "no medir",
                     (unsigned long)next_wake_seconds,
+                    tecla_gateway_local_server_node_has_fixed_power(
+                        typed_header.firmware_node_id) ? "corriente directa"
+                        : typed_message.heartbeat.battery_percent <= 100U
+                            ? "nivel de batería" : "sin batería válida",
                     (unsigned long)typed_header.seq);
             } else if (result == TECLA_WIRE_V3_DISPATCH_ACK_TX_FAILED) {
                 (void)tecla_gateway_local_server_record_management_instruction(

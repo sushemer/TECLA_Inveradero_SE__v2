@@ -18,6 +18,7 @@ void tecla_battery_cadence_get_default_config(
         .low_interval_seconds = CONFIG_TECLA_BATTERY_LOW_INTERVAL_SECONDS,
         .critical_interval_seconds = CONFIG_TECLA_BATTERY_CRITICAL_INTERVAL_SECONDS,
         .fixed_power_interval_seconds = CONFIG_TECLA_BATTERY_FIXED_POWER_INTERVAL_SECONDS,
+        .no_battery_interval_seconds = CONFIG_TECLA_BATTERY_NO_BATTERY_INTERVAL_SECONDS,
     };
 }
 
@@ -35,6 +36,7 @@ bool tecla_battery_cadence_config_valid(
         config->low_interval_seconds,
         config->critical_interval_seconds,
         config->fixed_power_interval_seconds,
+        config->no_battery_interval_seconds,
     };
     for (size_t i = 0U; i < sizeof(intervals) / sizeof(intervals[0]); ++i) {
         if (intervals[i] < TECLA_BATTERY_CADENCE_MIN_SECONDS ||
@@ -81,11 +83,15 @@ bool tecla_battery_cadence_local_interval(
 {
     if (interval_seconds_out == NULL || !tecla_battery_cadence_config_valid(config))
         return false;
-    if (!fixed_power && battery_percent_valid &&
+    if (fixed_power) {
+        *interval_seconds_out = config->fixed_power_interval_seconds;
+        return true;
+    }
+    if (battery_percent_valid &&
         tecla_battery_cadence_for_percent_with_config(true, battery_percent,
             config, interval_seconds_out))
         return true;
-    *interval_seconds_out = config->fixed_power_interval_seconds;
+    *interval_seconds_out = config->no_battery_interval_seconds;
     return true;
 }
 

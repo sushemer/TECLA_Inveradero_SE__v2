@@ -404,10 +404,13 @@ static bool json_uint32(cJSON *object, const char *name, uint32_t *value_out)
 
 #define CADENCE_NVS_NAMESPACE "gw_cadence"
 #define CADENCE_NVS_KEY "cfg_v1"
-#define CADENCE_NVS_RECORD_SIZE 24U
+#define CADENCE_NVS_RECORD_V1_SIZE 24U
+#define CADENCE_NVS_RECORD_SIZE 28U
 
-// Registro: versión(1) umbrales alto/medio/bajo(3) intervalos alta/media/baja/
-// crítica/corriente directa (5 x uint32 LE) = 24 bytes.
+// Registro v2: versión(1) umbrales alto/medio/bajo(3) intervalos alta/media/
+// baja/crítica/corriente directa/sin batería (6 x uint32 LE) = 28 bytes.
+// El v1 (24 bytes) tenía un solo intervalo "corriente directa o sin batería";
+// al leerlo se usa ese valor para los dos campos nuevos.
 static esp_err_t cadence_config_nvs_load(tecla_battery_cadence_config_t *config_out)
 {
     nvs_handle_t handle;
@@ -418,9 +421,12 @@ static esp_err_t cadence_config_nvs_load(tecla_battery_cadence_config_t *config_
     err = nvs_get_blob(handle, CADENCE_NVS_KEY, record, &length);
     nvs_close(handle);
     if (err != ESP_OK) return err;
-    if (length != CADENCE_NVS_RECORD_SIZE || record[0] != 1U) return ESP_ERR_INVALID_VERSION;
-    uint32_t values[5];
-    for (size_t i = 0U; i < 5U; ++i) {
+    const bool v1 = length == CADENCE_NVS_RECORD_V1_SIZE && record[0] == 1U;
+    const bool v2 = length == CADENCE_NVS_RECORD_SIZE && record[0] == 2U;
+    if (!v1 && !v2) return ESP_ERR_INVALID_VERSION;
+    const size_t value_count = v2 ? 6U : 5U;
+    uint32_t values[6];
+    for (size_t i = 0U; i < value_count; ++i) {
         const uint8_t *v = record + 4U + (i * 4U);
         values[i] = (uint32_t)v[0] | ((uint32_t)v[1] << 8) |
             ((uint32_t)v[2] << 16) | ((uint32_t)v[3] << 24);
@@ -434,6 +440,7 @@ static esp_err_t cadence_config_nvs_load(tecla_battery_cadence_config_t *config_
         .low_interval_seconds = values[2],
         .critical_interval_seconds = values[3],
         .fixed_power_interval_seconds = values[4],
+        .no_battery_interval_seconds = v2 ? values[5] : values[4],
     };
     if (!tecla_battery_cadence_config_valid(&loaded)) return ESP_ERR_INVALID_STATE;
     *config_out = loaded;
@@ -443,16 +450,16 @@ static esp_err_t cadence_config_nvs_load(tecla_battery_cadence_config_t *config_
 static esp_err_t cadence_config_nvs_save(const tecla_battery_cadence_config_t *config)
 {
     uint8_t record[CADENCE_NVS_RECORD_SIZE] = {0};
-    record[0] = 1U;
+    record[0] = 2U;
     record[1] = config->high_threshold_percent;
     record[2] = config->mid_threshold_percent;
     record[3] = config->low_threshold_percent;
-    const uint32_t values[5] = {
+    const uint32_t values[6] = {
         config->high_interval_seconds, config->mid_interval_seconds,
         config->low_interval_seconds, config->critical_interval_seconds,
-        config->fixed_power_interval_seconds,
+        config->fixed_power_interval_seconds, config->no_battery_interval_seconds,
     };
-    for (size_t i = 0U; i < 5U; ++i) {
+    for (size_t i = 0U; i < 6U; ++i) {
         uint8_t *v = record + 4U + (i * 4U);
         v[0] = (uint8_t)values[i];
         v[1] = (uint8_t)(values[i] >> 8);
@@ -487,6 +494,8 @@ static esp_err_t battery_config_get_handler(httpd_req_t *request)
     cJSON_AddNumberToObject(root, "high_interval_seconds", config.high_interval_seconds);
     cJSON_AddNumberToObject(root, "fixed_power_interval_seconds",
                             config.fixed_power_interval_seconds);
+    cJSON_AddNumberToObject(root, "no_battery_interval_seconds",
+                            config.no_battery_interval_seconds);
     cJSON_AddStringToObject(root, "persistence", "nvs");
     char *body = cJSON_PrintUnformatted(root);
     cJSON_Delete(root);
@@ -541,7 +550,9 @@ static esp_err_t battery_config_post_handler(httpd_req_t *request)
         json_uint32(root, "mid_interval_seconds", &candidate.mid_interval_seconds) &&
         json_uint32(root, "high_interval_seconds", &candidate.high_interval_seconds) &&
         json_uint32(root, "fixed_power_interval_seconds",
-                    &candidate.fixed_power_interval_seconds);
+                    &candidate.fixed_power_interval_seconds) &&
+        json_uint32(root, "no_battery_interval_seconds",
+                    &candidate.no_battery_interval_seconds);
     cJSON_Delete(root);
     if (!fields_valid || low_threshold > UINT8_MAX || mid_threshold > UINT8_MAX ||
         high_threshold > UINT8_MAX) {
@@ -571,12 +582,13 @@ static esp_err_t battery_config_post_handler(httpd_req_t *request)
     }
     s_battery_cadence_config = candidate;
     xSemaphoreGive(s_network_mutex);
-    ESP_LOGI(TAG, "Cadencia local guardada: alta %lu s, media %lu s, baja %lu s, crítica %lu s, corriente directa %lu s",
+    ESP_LOGI(TAG, "Cadencia local guardada: alta %lu s, media %lu s, baja %lu s, crítica %lu s, corriente directa %lu s, sin batería válida %lu s",
         (unsigned long)candidate.high_interval_seconds,
         (unsigned long)candidate.mid_interval_seconds,
         (unsigned long)candidate.low_interval_seconds,
         (unsigned long)candidate.critical_interval_seconds,
-        (unsigned long)candidate.fixed_power_interval_seconds);
+        (unsigned long)candidate.fixed_power_interval_seconds,
+        (unsigned long)candidate.no_battery_interval_seconds);
     httpd_resp_set_type(request, "application/json; charset=utf-8");
     httpd_resp_set_hdr(request, "Cache-Control", "no-store");
     return httpd_resp_sendstr(request,
@@ -1440,9 +1452,10 @@ esp_err_t tecla_gateway_local_server_start(tecla_rssi_monitor_t *monitor,
         const esp_err_t cadence_err = cadence_config_nvs_load(&stored);
         if (cadence_err == ESP_OK) {
             s_battery_cadence_config = stored;
-            ESP_LOGI(TAG, "Cadencia local cargada de NVS: alta %lu s, corriente directa %lu s",
+            ESP_LOGI(TAG, "Cadencia local cargada de NVS: alta %lu s, corriente directa %lu s, sin batería válida %lu s",
                 (unsigned long)stored.high_interval_seconds,
-                (unsigned long)stored.fixed_power_interval_seconds);
+                (unsigned long)stored.fixed_power_interval_seconds,
+                (unsigned long)stored.no_battery_interval_seconds);
         } else if (cadence_err != ESP_ERR_NVS_NOT_FOUND) {
             ESP_LOGW(TAG, "Cadencia en NVS no válida (%s); se usan valores por defecto",
                 esp_err_to_name(cadence_err));
