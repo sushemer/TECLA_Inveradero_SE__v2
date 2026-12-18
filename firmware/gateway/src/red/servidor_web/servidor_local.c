@@ -57,6 +57,18 @@ static tecla_gateway_local_registry_source_t s_registry_source =
 static uint8_t s_node_count;
 static httpd_handle_t s_server;
 static SemaphoreHandle_t s_network_mutex;
+
+#define UNREGISTERED_MAX 16U
+typedef struct {
+    bool used;
+    uint8_t mac[6];
+    uint32_t reported_node_id;
+    int8_t rssi_dbm;
+    uint32_t attempts;
+    uint64_t last_seen_us;
+} unregistered_board_t;
+static unregistered_board_t s_unregistered[UNREGISTERED_MAX];
+static portMUX_TYPE s_unregistered_lock = portMUX_INITIALIZER_UNLOCKED;
 static tecla_gateway_network_settings_t s_network_settings;
 static tecla_battery_cadence_config_t s_battery_cadence_config;
 static bool s_sta_connected;
@@ -610,6 +622,81 @@ void tecla_gateway_local_server_set_ap_info(const char *ssid, bool custom)
 {
     if (ssid != NULL) (void)snprintf(s_ap_ssid, sizeof(s_ap_ssid), "%s", ssid);
     s_ap_custom = custom;
+}
+
+void tecla_gateway_local_server_record_unregistered(const uint8_t mac[6],
+    uint32_t reported_node_id, int8_t rssi_dbm, uint64_t now_us)
+{
+    if (mac == NULL) return;
+    taskENTER_CRITICAL(&s_unregistered_lock);
+    size_t slot = UNREGISTERED_MAX;
+    size_t oldest = 0U;
+    for (size_t i = 0U; i < UNREGISTERED_MAX; ++i) {
+        if (s_unregistered[i].used && memcmp(s_unregistered[i].mac, mac, 6U) == 0) {
+            slot = i;
+            break;
+        }
+        if (!s_unregistered[i].used) {
+            if (slot == UNREGISTERED_MAX) slot = i;
+        } else if (s_unregistered[oldest].used &&
+                   s_unregistered[i].last_seen_us < s_unregistered[oldest].last_seen_us) {
+            oldest = i;
+        }
+    }
+    if (slot == UNREGISTERED_MAX) slot = oldest;  // Lleno: reemplaza la más vieja.
+    unregistered_board_t *board = &s_unregistered[slot];
+    if (!board->used || memcmp(board->mac, mac, 6U) != 0) {
+        memset(board, 0, sizeof(*board));
+        memcpy(board->mac, mac, 6U);
+        board->used = true;
+    }
+    board->reported_node_id = reported_node_id;
+    board->rssi_dbm = rssi_dbm;
+    board->last_seen_us = now_us;
+    if (board->attempts < UINT32_MAX) board->attempts++;
+    taskEXIT_CRITICAL(&s_unregistered_lock);
+}
+
+static esp_err_t unregistered_get_handler(httpd_req_t *request)
+{
+    unregistered_board_t copy[UNREGISTERED_MAX];
+    taskENTER_CRITICAL(&s_unregistered_lock);
+    memcpy(copy, s_unregistered, sizeof(copy));
+    taskEXIT_CRITICAL(&s_unregistered_lock);
+    const uint64_t now_us = (uint64_t)esp_timer_get_time();
+    cJSON *root = cJSON_CreateObject();
+    cJSON *boards = cJSON_CreateArray();
+    if (root == NULL || boards == NULL) {
+        cJSON_Delete(root);
+        cJSON_Delete(boards);
+        return ESP_ERR_NO_MEM;
+    }
+    cJSON_AddItemToObject(root, "boards", boards);
+    for (size_t i = 0U; i < UNREGISTERED_MAX; ++i) {
+        if (!copy[i].used) continue;
+        cJSON *board = cJSON_CreateObject();
+        if (board == NULL) break;
+        char mac_text[18];
+        snprintf(mac_text, sizeof(mac_text), "%02X:%02X:%02X:%02X:%02X:%02X",
+                 copy[i].mac[0], copy[i].mac[1], copy[i].mac[2],
+                 copy[i].mac[3], copy[i].mac[4], copy[i].mac[5]);
+        cJSON_AddStringToObject(board, "mac", mac_text);
+        cJSON_AddNumberToObject(board, "reported_node_id", copy[i].reported_node_id);
+        cJSON_AddNumberToObject(board, "rssi_dbm", copy[i].rssi_dbm);
+        cJSON_AddNumberToObject(board, "attempts", copy[i].attempts);
+        cJSON_AddNumberToObject(board, "age_seconds",
+            now_us >= copy[i].last_seen_us
+                ? (double)((now_us - copy[i].last_seen_us) / 1000000ULL) : 0.0);
+        cJSON_AddItemToArray(boards, board);
+    }
+    char *body = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    if (body == NULL) return ESP_ERR_NO_MEM;
+    httpd_resp_set_type(request, "application/json; charset=utf-8");
+    httpd_resp_set_hdr(request, "Cache-Control", "no-store");
+    const esp_err_t err = httpd_resp_send(request, body, HTTPD_RESP_USE_STRLEN);
+    cJSON_free(body);
+    return err;
 }
 
 static esp_err_t ap_config_get_handler(httpd_req_t *request)
@@ -1488,7 +1575,7 @@ esp_err_t tecla_gateway_local_server_start(tecla_rssi_monitor_t *monitor,
 
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
     /* 10 rutas actuales entre panel, lecturas, red, escaneo y batería; deja margen. */
-    config.max_uri_handlers = 14U;
+    config.max_uri_handlers = 16U;
     esp_err_t err = httpd_start(&s_server, &config);
     if (err != ESP_OK) return err;
     const httpd_uri_t page = {.uri = "/", .method = HTTP_GET, .handler = page_handler};
@@ -1512,6 +1599,8 @@ esp_err_t tecla_gateway_local_server_start(tecla_rssi_monitor_t *monitor,
         .handler = ap_config_post_handler};
     const httpd_uri_t battery_post = {.uri = "/api/config/battery", .method = HTTP_POST,
                                       .handler = battery_config_post_handler};
+    const httpd_uri_t unregistered_get = {.uri = "/api/unregistered", .method = HTTP_GET,
+                                          .handler = unregistered_get_handler};
     err = httpd_register_uri_handler(s_server, &page);
     if (err == ESP_OK) err = httpd_register_uri_handler(s_server, &nodes);
     if (err == ESP_OK) err = httpd_register_uri_handler(s_server, &averages);
@@ -1524,6 +1613,7 @@ esp_err_t tecla_gateway_local_server_start(tecla_rssi_monitor_t *monitor,
     if (err == ESP_OK) err = httpd_register_uri_handler(s_server, &battery_post);
     if (err == ESP_OK) err = httpd_register_uri_handler(s_server, &ap_get);
     if (err == ESP_OK) err = httpd_register_uri_handler(s_server, &ap_post);
+    if (err == ESP_OK) err = httpd_register_uri_handler(s_server, &unregistered_get);
     if (err != ESP_OK) {
         httpd_stop(s_server);
         s_server = NULL;

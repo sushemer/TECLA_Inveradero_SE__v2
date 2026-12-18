@@ -170,6 +170,11 @@ esp_err_t tecla_gateway_local_server_prepare_average_filter(
     uint32_t firmware_node_id, tecla_gateway_local_average_filter_t *filter);
 void tecla_gateway_local_server_clear_node_reports(void);
 void tecla_gateway_local_server_set_network_status(bool sta_connected);
+// Registra una placa cuya MAC no está en el manifiesto y que intentó hablar
+// con el gateway. Solo en RAM; sirve para verla sin internet.
+void tecla_gateway_local_server_record_unregistered(const uint8_t mac[6],
+    uint32_t reported_node_id, int8_t rssi_dbm, uint64_t now_us);
+
 void tecla_gateway_local_server_set_queue_metrics(uint32_t radio_rx_dropped,
     uint8_t telemetry_pending, uint8_t telemetry_capacity,
     uint32_t telemetry_evicted);

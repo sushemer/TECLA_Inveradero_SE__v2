@@ -2945,6 +2945,12 @@ static void procesar_v3_gateway(void *arg)
                 item.source_mac, item.frame, item.frame_len, &id_vinculado, &id_reportado);
             xSemaphoreGive(gateway_v3_mutex);
         }
+        // Placa con MAC fuera del manifiesto: se lista en la página local
+        // ("Placas sin registrar") aunque no haya internet.
+        if (!mac_vinculada && gateway_v3_mutex != NULL &&
+            item.frame_len >= TECLA_WIRE_V3_HEADER_SIZE)
+            tecla_gateway_local_server_record_unregistered(item.source_mac,
+                id_reportado, item.rssi_dbm, item.captured_monotonic_us);
         if (mac_vinculada && id_vinculado != id_reportado) {
             ESP_LOGI(TAG, "MAC " MACSTR " reporta ID %lu; el manifiesto la vincula al ID %lu y se usa ese",
                      MAC2STR(item.source_mac), (unsigned long)id_reportado,
