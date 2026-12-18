@@ -99,9 +99,16 @@ uint8_t tecla_gateway_telemetry_slot_code_for_identity(
     const char *sensor_firmware_id)
 {
     if (sensor_firmware_id == NULL) return 0U;
+    // Sin distinguir mayúsculas/minúsculas (los IDs del registro van en minúsculas).
     for (size_t i = 0U; i < sizeof(sensor_slots) / sizeof(sensor_slots[0]); ++i) {
-        if (strcmp(sensor_firmware_id, sensor_slots[i].sensor_firmware_id) == 0)
-            return sensor_slots[i].slot_code;
+        const char *a = sensor_firmware_id;
+        const char *b = sensor_slots[i].sensor_firmware_id;
+        while (*a != '\0' && *b != '\0' &&
+               (char)((*a >= 'A' && *a <= 'Z') ? *a - 'A' + 'a' : *a) == *b) {
+            ++a;
+            ++b;
+        }
+        if (*a == '\0' && *b == '\0') return sensor_slots[i].slot_code;
     }
     return 0U;
 }

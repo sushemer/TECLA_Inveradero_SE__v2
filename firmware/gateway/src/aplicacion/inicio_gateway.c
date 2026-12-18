@@ -1698,6 +1698,9 @@ static bool manifest_to_registry(const char *json, size_t json_length,
                 cJSON_Delete(root);
                 return false;
             }
+            // "ID en el firmware" sin distinguir mayúsculas: DHT22-1 = dht22-1.
+            for (char *c = local_sensor->sensor_firmware_id; *c != '\0'; ++c)
+                if (*c >= 'A' && *c <= 'Z') *c = (char)(*c - 'A' + 'a');
 // Muestra la asignación desconocida, pero no la usa sin un mapeo válido.
             local_sensor->wire_slot_code = tecla_gateway_telemetry_slot_code_for_identity(
                 local_sensor->sensor_firmware_id);
