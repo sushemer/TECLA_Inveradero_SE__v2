@@ -3738,12 +3738,15 @@ static esp_err_t publicar_heartbeat_api(
         cJSON_AddNumberToObject(node, "command_config_revision_applied",
             report->heartbeat.command_config_revision_applied);
         cJSON_AddStringToObject(node, "effective_mode", mode);
-        if (report->heartbeat.battery_millivolts == UINT16_MAX)
+        // Con CORRIENTE_DIRECTA la lectura del ADC de batería no significa nada.
+        const bool fixed_power = tecla_gateway_local_server_node_has_fixed_power(
+            report->header.firmware_node_id);
+        if (fixed_power || report->heartbeat.battery_millivolts == UINT16_MAX)
             cJSON_AddNullToObject(node, "battery_millivolts");
         else
             cJSON_AddNumberToObject(node, "battery_millivolts",
                 report->heartbeat.battery_millivolts);
-        if (report->heartbeat.battery_percent > 100U)
+        if (fixed_power || report->heartbeat.battery_percent > 100U)
             cJSON_AddNullToObject(node, "battery_percent");
         else
             cJSON_AddNumberToObject(node, "battery_percent",
@@ -4161,6 +4164,9 @@ static void procesar_telemetria_v3_central(void *arg)
         const tecla_gateway_telemetry_map_status_t mapped =
             tecla_gateway_telemetry_map_frame(&manifest, &header,
                 &message.telemetry, &batch);
+        // Nodos de corriente directa: no se envía porcentaje de batería a la API.
+        if (tecla_gateway_local_server_node_has_fixed_power(header.firmware_node_id))
+            batch.battery_percent = UINT8_MAX;
         if (mapped == TECLA_GATEWAY_TELEMETRY_MAP_LOCAL_ONLY ||
             mapped == TECLA_GATEWAY_TELEMETRY_MAP_NODE_NOT_OPERATIONAL) {
             ESP_LOGI(TAG, "Telemetría nodo %lu seq %lu queda solo local (%s; lecturas omitidas %u)",
