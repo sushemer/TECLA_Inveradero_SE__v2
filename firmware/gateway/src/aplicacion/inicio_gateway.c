@@ -1701,6 +1701,10 @@ static bool manifest_to_registry(const char *json, size_t json_length,
 // Muestra la asignación desconocida, pero no la usa sin un mapeo válido.
             local_sensor->wire_slot_code = tecla_gateway_telemetry_slot_code_for_identity(
                 local_sensor->sensor_firmware_id);
+            if (local_sensor->wire_slot_code == 0U)
+                ESP_LOGW(TAG, "Nodo %lu: sensor %lu con ID de firmware \"%s\" no reconocido; sus lecturas se descartarán. Use dht22-1, veml7700-1 o sen0193-1 a sen0193-4",
+                    (unsigned long)firmware_node_id, (unsigned long)local_sensor->sensor_id,
+                    local_sensor->sensor_firmware_id);
             sensor_map->sensor_id = local_sensor->sensor_id;
             sensor_map->slot_code = local_sensor->wire_slot_code;
             sensor_map->administrative_state = map_administrative_state(

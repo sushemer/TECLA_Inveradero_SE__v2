@@ -71,6 +71,22 @@ La MAC STA real del gateway se configura en `menuconfig` de cada nodo; las MAC d
 - protocol/v3/: codec y dispatch de mensajes wire v3.
 - comun/: piezas compartidas entre builds o verificables sin el ESP-IDF.
 
+## Cómo se relacionan placa, nodo y sensores
+
+**Placa → nodo: por la MAC.** Con `TECLA_NODE_ID_FROM_GATEWAY` el firmware no lleva número de nodo. Una placa sin ID usa uno provisional derivado de su MAC; el gateway busca esa MAC en el manifiesto (campo MAC del nodo en la web), le responde con el ID del nodo y la placa lo guarda en NVS. Para cambiar de placa basta con poner la nueva MAC en el nodo de la web. Al arrancar, el nodo imprime `PLACA: MAC …`; una MAC que no está en el manifiesto aparece en la web como detectada y en la página local del gateway en "Placas sin registrar".
+
+**Lecturas → sensor: por el "ID en el firmware".** Cada sensor que se activa en `menuconfig` tiene un ID fijo. En la web, el campo "ID en el firmware" de cada sensor del nodo debe ser **exactamente** uno de estos (minúsculas, con guion):
+
+| Sensor físico | ID en el firmware |
+|---|---|
+| DHT22 | `dht22-1` |
+| VEML7700 | `veml7700-1` |
+| SEN0193 en A0 / A1 / A2 / A3 del ADS1115 | `sen0193-1` / `sen0193-2` / `sen0193-3` / `sen0193-4` |
+
+- No es un nombre libre: `dht-1`, `DHT-4`, `sen-5` o `legacy-4` no existen y el gateway **descarta** las lecturas de ese sensor. El nombre visible ("SEN 0", "Invernadero norte") va en "Nombre para mostrar".
+- Puede repetirse en nodos distintos (cada nodo tiene su `dht22-1`), pero **no** dentro del mismo nodo.
+- El gateway avisa en su log (`ID de firmware … no reconocido`) y en la ficha del nodo de la página local cuando un ID no coincide.
+
 ## Cómo configurar o ampliar sensores
 
 Para añadir un sensor, revise las capas en este orden y mantenga cada identidad en su propio dominio:
