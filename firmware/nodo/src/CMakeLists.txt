@@ -1,5 +1,5 @@
 set(tecla_node_sources
-    "app/app_main.c" "sensors/lectura_sensores.c" "sensors/sensor_validation.c"
+    "app/app_main.c" "actuators/led_actuator.c" "sensors/lectura_sensores.c" "sensors/sensor_validation.c"
     "sensors/promedio_lecturas.c"
     "sensors/ads1115.c" "sensors/ads1115_conversion.c" "sensors/soil_moisture_estimator.c"
     "sensors/sen0193_pulldown.c"

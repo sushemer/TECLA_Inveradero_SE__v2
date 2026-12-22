@@ -162,7 +162,7 @@ static bool validate_payload(uint8_t type, const uint8_t *p, size_t n)
     case TECLA_WIRE_V3_CAPABILITIES:
         return validate_capabilities(p, n);
     case TECLA_WIRE_V3_HEARTBEAT:
-        return (n == 86U || n == 89U) && mode_valid(p[4]) && p[5] <= 1U &&
+        return (n == 86U || n == 89U || (n == 90U && p[89] == 1U)) && mode_valid(p[4]) && p[5] <= 1U &&
                (p[5] == 0U ? uuid_is_zero(p + 6U) : uuid_is_rfc4122(p + 6U)) &&
                (bytes_are_zero(p + 22U, 32U) == bytes_are_zero(p + 54U, 32U)) &&
                 (n == 86U ||
@@ -227,7 +227,21 @@ static bool validate_payload(uint8_t type, const uint8_t *p, size_t n)
         return n == 66U && p[64] >= 1U && p[64] <= 2U &&
                ((p[64] == 1U) == (p[65] == 0U));
     case TECLA_WIRE_V3_MANAGEMENT_RESPONSE:
-        return n == 6U && p[0] >= TECLA_WIRE_V3_SAMPLE_REQUEST &&
+        if (n != 6U) {
+            if (n < 9U || p[6] != 1U || p[7] > 2U ||
+                p[8] > TECLA_WIRE_V3_MAX_LED_RULES ||
+                (p[7] == 2U ? p[8] == 0U : p[8] != 0U) ||
+                n != 9U + (size_t)p[8] * 11U) return false;
+            for (uint8_t i = 0U; i < p[8]; ++i) {
+                const uint8_t *r = p + 9U + (size_t)i * 11U;
+                if (!slot_code_valid(r[0]) || r[1] == 0U || r[1] > TECLA_WIRE_V3_MAX_MEASUREMENTS ||
+                    r[1] == TECLA_WIRE_V3_MEASUREMENT_DIAGNOSTIC_MILLIVOLTS ||
+                    !measurement_matches_slot(r[0], r[1]) || r[2] < 1U || r[2] > 2U || !isfinite(read_f32(r + 3U)) ||
+                    !isfinite(read_f32(r + 7U)) || read_f32(r + 3U) >= read_f32(r + 7U))
+                    return false;
+            }
+        }
+        return p[0] >= TECLA_WIRE_V3_SAMPLE_REQUEST &&
                p[0] <= TECLA_WIRE_V3_SAMPLE_SKIP &&
                ((p[0] == TECLA_WIRE_V3_SAMPLE_REQUEST) ==
                 (p[1] == TECLA_WIRE_V3_REASON_NONE)) &&
@@ -365,6 +379,7 @@ tecla_wire_v3_status_t tecla_wire_v3_encode_typed(
         write_u16(payload + 86U, m->battery_millivolts);
         payload[88] = m->battery_percent;
         payload_len = 89U;
+        if (m->led_supported) { payload[89] = 1U; payload_len = 90U; }
         break;
     }
     case TECLA_WIRE_V3_TELEMETRY: {
@@ -447,6 +462,19 @@ tecla_wire_v3_status_t tecla_wire_v3_encode_typed(
         payload[1] = message->management_response.reason;
         write_u32(payload + 2U, message->management_response.next_wake_interval_s);
         payload_len = 6U;
+        if (message->management_response.led_policy_present) {
+            const tecla_wire_v3_led_policy_t *led = &message->management_response.led_policy;
+            if (led->count > TECLA_WIRE_V3_MAX_LED_RULES) return TECLA_WIRE_V3_ERR_FIELD;
+            payload[6] = 1U; payload[7] = led->mode; payload[8] = led->count;
+            for (uint8_t i = 0U; i < led->count; ++i) {
+                uint8_t *r = payload + 9U + (size_t)i * 11U;
+                r[0] = led->rules[i].slot_code; r[1] = led->rules[i].measurement_code;
+                r[2] = led->rules[i].direction;
+                write_f32(r + 3U, led->rules[i].minimum);
+                write_f32(r + 7U, led->rules[i].maximum);
+            }
+            payload_len = 9U + (size_t)led->count * 11U;
+        }
         break;
     case TECLA_WIRE_V3_MANAGEMENT_ACK:
         payload[0] = message->management_ack.action;
@@ -493,7 +521,8 @@ tecla_wire_v3_status_t tecla_wire_v3_decode_typed(
         memcpy(m->last_applied_command_id, p + 6U, 16U);
         memcpy(m->manifest_revision_applied, p + 22U, 32U);
         memcpy(m->assignment_revision_applied, p + 54U, 32U);
-        if (view.payload_len == 89U) {
+        m->led_supported = view.payload_len == 90U;
+        if (view.payload_len >= 89U) {
             m->battery_millivolts = read_u16(p + 86U);
             m->battery_percent = p[88];
         } else {
@@ -572,6 +601,18 @@ tecla_wire_v3_status_t tecla_wire_v3_decode_typed(
         message_out->management_response.action = p[0];
         message_out->management_response.reason = p[1];
         message_out->management_response.next_wake_interval_s = read_u32(p + 2U);
+        if (view.payload_len > 6U) {
+            tecla_wire_v3_led_policy_t *led = &message_out->management_response.led_policy;
+            message_out->management_response.led_policy_present = true;
+            led->mode = p[7]; led->count = p[8];
+            for (uint8_t i = 0U; i < led->count; ++i) {
+                const uint8_t *r = p + 9U + (size_t)i * 11U;
+                led->rules[i].slot_code = r[0]; led->rules[i].measurement_code = r[1];
+                led->rules[i].direction = r[2];
+                led->rules[i].minimum = read_f32(r + 3U);
+                led->rules[i].maximum = read_f32(r + 7U);
+            }
+        }
         break;
     case TECLA_WIRE_V3_MANAGEMENT_ACK:
         message_out->management_ack.action = p[0];

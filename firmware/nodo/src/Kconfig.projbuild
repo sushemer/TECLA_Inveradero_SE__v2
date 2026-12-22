@@ -1,5 +1,43 @@
 menu "Configuración y comunicación del nodo TECLA"
 
+config TECLA_NODE_LED_ACTUATOR
+    bool "Actuador LED de prueba"
+    depends on TECLA_NODE_ESPNOW_ENABLE
+    default n
+    help
+      Recibe la tarea LED del gateway y evalúa las lecturas locales válidas.
+      Se evalúa en cada lectura solicitada por el gateway. La cadencia inicial
+      se configura en Comunicación con el gateway y luego manda el gateway.
+      Verifique GPIO y polaridad de la placa antes de habilitarlo.
+config TECLA_NODE_LED_GPIO
+    int "GPIO del LED"
+    depends on TECLA_NODE_LED_ACTUATOR
+    range 0 33
+    default 2
+config TECLA_NODE_LED_ACTIVE_LOW
+    bool "LED activo en nivel bajo"
+    depends on TECLA_NODE_LED_ACTUATOR
+    default n
+
+config TECLA_NODE_LED_HOLD_IN_SLEEP
+    bool "Mantener el estado del LED durante el sueño"
+    depends on TECLA_NODE_LED_ACTUATOR && TECLA_NODE_TIMER_DEEP_SLEEP && IDF_TARGET_ESP32
+    default n
+    help
+      En ESP32 clásico conserva el nivel del GPIO durante el sueño profundo.
+      Un LED encendido consume batería durante ese tiempo. Al despertar
+      recupera la salida tras recibir una política válida sin cambios.
+
+config TECLA_NODE_LED_PULSE_SECONDS
+    int "Duración del pulso LED (segundos)"
+    depends on TECLA_NODE_LED_ACTUATOR && !TECLA_NODE_LED_HOLD_IN_SLEEP
+    range 1 20
+    default 5
+    help
+      Si la tarea está activa, muestra un pulso antes de dormir. El pulso
+      no cambia el intervalo de lectura que indica el gateway.
+
+
 config TECLA_NODE_IDENTITY_CONSOLE
 	bool "Habilitar consola serie de provisionamiento"
 	depends on ESP_CONSOLE_UART || ESP_CONSOLE_USB_SERIAL_JTAG
@@ -225,7 +263,7 @@ config TECLA_NODE_SEN0193_A0_DRY_MILLIVOLTS
 	int "A0: calibración individual al aire/seco (mV; 0 = sin calibrar)"
 	depends on TECLA_NODE_SENSOR_SEN0193
 	range 0 3299
-	default 2650 if IDF_TARGET_ESP32
+	default 2700 if IDF_TARGET_ESP32
 	help
 	  Lectura de esta sonda al aire SIN pull-down (Voc). Con pull-down, el
 	  firmware convierte la lectura a Voc antes de compararla. Debe ser mayor
@@ -235,7 +273,7 @@ config TECLA_NODE_SEN0193_A0_WET_MILLIVOLTS
 	int "A0: calibración individual mojado (mV; 0 = sin calibrar)"
 	depends on TECLA_NODE_SENSOR_SEN0193
 	range 0 3299
-	default 1000 if IDF_TARGET_ESP32
+	default 600 if IDF_TARGET_ESP32
 	help
 	  Lectura de esta sonda en agua (sin mojar la electrónica) SIN pull-down (Voc).
 
@@ -252,13 +290,13 @@ config TECLA_NODE_SEN0193_A1_DRY_MILLIVOLTS
 	int "A1: calibración individual al aire/seco (mV; 0 = sin calibrar)"
 	depends on TECLA_NODE_SENSOR_SEN0193
 	range 0 3299
-	default 2650 if IDF_TARGET_ESP32
+	default 2700 if IDF_TARGET_ESP32
 
 config TECLA_NODE_SEN0193_A1_WET_MILLIVOLTS
 	int "A1: calibración individual mojado (mV; 0 = sin calibrar)"
 	depends on TECLA_NODE_SENSOR_SEN0193
 	range 0 3299
-	default 1000 if IDF_TARGET_ESP32
+	default 600 if IDF_TARGET_ESP32
 
 config TECLA_NODE_SEN0193_A1_PRESENCE_VALIDATED
 	bool "A1: separación entre entrada vacía y sonda validada"
@@ -273,13 +311,13 @@ config TECLA_NODE_SEN0193_A2_DRY_MILLIVOLTS
 	int "A2: calibración individual al aire/seco (mV; 0 = sin calibrar)"
 	depends on TECLA_NODE_SENSOR_SEN0193
 	range 0 3299
-	default 2650 if IDF_TARGET_ESP32
+	default 2700 if IDF_TARGET_ESP32
 
 config TECLA_NODE_SEN0193_A2_WET_MILLIVOLTS
 	int "A2: calibración individual mojado (mV; 0 = sin calibrar)"
 	depends on TECLA_NODE_SENSOR_SEN0193
 	range 0 3299
-	default 1000 if IDF_TARGET_ESP32
+	default 600 if IDF_TARGET_ESP32
 
 config TECLA_NODE_SEN0193_A2_PRESENCE_VALIDATED
 	bool "A2: separación entre entrada vacía y sonda validada"
@@ -294,13 +332,13 @@ config TECLA_NODE_SEN0193_A3_DRY_MILLIVOLTS
 	int "A3: calibración individual al aire/seco (mV; 0 = sin calibrar)"
 	depends on TECLA_NODE_SENSOR_SEN0193
 	range 0 3299
-	default 2650 if IDF_TARGET_ESP32
+	default 2700 if IDF_TARGET_ESP32
 
 config TECLA_NODE_SEN0193_A3_WET_MILLIVOLTS
 	int "A3: calibración individual mojado (mV; 0 = sin calibrar)"
 	depends on TECLA_NODE_SENSOR_SEN0193
 	range 0 3299
-	default 1000 if IDF_TARGET_ESP32
+	default 600 if IDF_TARGET_ESP32
 
 config TECLA_NODE_SEN0193_A3_PRESENCE_VALIDATED
 	bool "A3: separación entre entrada vacía y sonda validada"

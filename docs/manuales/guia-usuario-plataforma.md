@@ -91,6 +91,20 @@ El contrato y la documentación del frontend se mantienen en el repositorio sepa
 
 No confundas estas confirmaciones con el resultado individual de una lectura API: `accepted` = fila nueva, `duplicate` = ya procesada, `rejected` = no insertada. Un HTTP 2xx general o LED del C5 no confirma cada lectura.
 
+## Alertas por correo
+
+La web incluye una pantalla para administrar avisos por correo. El backend envía mensajes a los destinatarios habilitados cuando ocurre una alerta configurada. El correo no se usa como requisito de inicio de sesión en el código revisado, ni el ESP32 almacena las direcciones o credenciales de envío.
+
+1. Con sesión administrativa, abre **Configuración → Alertas** y selecciona la ubicación.
+2. Añade los correos destinatarios y habilita los que deban recibir avisos. Las reglas de la ubicación se comparten entre sus destinatarios activos.
+3. Selecciona los nodos y habilita **Nodo sin comunicación** o **Nodo con batería baja**. Para batería, ajusta el umbral permitido y verifica que el nodo esté configurado como alimentado por batería y reporte un porcentaje válido y reciente.
+4. Guarda los cambios. Para comprobar el servicio, usa **Verificar el correo**, escribe un destinatario y pulsa **Enviar prueba** cuando esté habilitado. Esta prueba no crea una alerta.
+5. Revisa las incidencias y el estado del envío. Si aparece un fallo, pide al administrador técnico revisar el servicio y usa **Reintentar correo** cuando esté disponible.
+
+**Pendiente** indica que el mensaje aún está en cola. **Correo enviado** indica que el proveedor aceptó el envío según el backend; comprueba la bandeja del destinatario para confirmar la entrega. **No se pudo enviar el correo** indica un fallo de envío. Una alerta puede existir aunque no se haya enviado correo. Si el servicio no está configurado en el servidor, la pantalla lo indica y la prueba queda deshabilitada.
+
+El código admite Gmail API, SMTP y Resend según la configuración del backend. Las credenciales se guardan solo en el servidor. No se verificó aquí qué proveedor está activo en el despliegue ni la entrega real. Consulta `CimaInvernadero/docs/ALERTAS_CORREO.md` para configuración técnica y límites. Referencias de código local `frontend/src/components/Configuracion/AlertSubscriptions.js` y `backend/src/alerts/mailer.js` del repositorio CimaInvernadero.
+
 ## 6. Cuando el estado no coincide
 
 - **Nodo operativo pero atrasado:** consulta antigüedad; después revisa alimentación, canal radio, estado local del C5 y manifest.

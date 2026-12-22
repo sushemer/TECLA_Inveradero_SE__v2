@@ -11,6 +11,22 @@
 #define TECLA_WIRE_V3_MAX_SLOTS 8U
 #define TECLA_WIRE_V3_MAX_MEASUREMENTS 8U
 #define TECLA_WIRE_V3_MAX_READINGS 8U
+#define TECLA_WIRE_V3_MAX_LED_RULES 4U
+
+/* Optional LED test policy, sent only to nodes advertising support.
+ * Modes: 0 off, 1 on, 2 automatic. Direction: 1 below, 2 above. */
+typedef struct {
+    uint8_t slot_code;
+    uint8_t measurement_code;
+    uint8_t direction;
+    float minimum;
+    float maximum;
+} tecla_wire_v3_led_rule_t;
+typedef struct {
+    uint8_t mode;
+    uint8_t count;
+    tecla_wire_v3_led_rule_t rules[TECLA_WIRE_V3_MAX_LED_RULES];
+} tecla_wire_v3_led_policy_t;
 
 typedef enum {
     TECLA_WIRE_V3_SLOT_DHT22_1 = 0x01,
@@ -129,6 +145,7 @@ typedef struct {
     uint8_t assignment_revision_applied[32];
     uint16_t battery_millivolts; /* Reconstructed battery voltage; UINT16_MAX means no usable ADC sample. */
     uint8_t battery_percent;     /* UINT8_MAX means unavailable or outside estimate range. */
+    bool led_supported;
 } tecla_wire_v3_heartbeat_t;
 
 typedef struct {
@@ -195,6 +212,8 @@ typedef struct {
     uint8_t action;
     uint8_t reason;
     uint32_t next_wake_interval_s;
+    bool led_policy_present;
+    tecla_wire_v3_led_policy_t led_policy;
 } tecla_wire_v3_management_response_t;
 
 /* The node reports that it received/accepted or rejected the instruction.

@@ -35,6 +35,10 @@ Los estados son acumulativos solo para la misma combinación de código, configu
 
 ## 1. Plataforma web, API y datos
 
+### Avisos por correo
+
+El código local de CimaInvernadero incluye suscripciones por ubicación y evento para avisos de falta de comunicación y batería baja. El backend gestiona la cola y el envío mediante Gmail API, SMTP o Resend según su configuración. El inicio de sesión usa usuario y contraseña administrativos; el correo se usa como destinatario de avisos. La pantalla permite enviar una prueba sin crear una incidencia. La entrega real y la configuración del despliegue requieren verificación independiente. Consulta la [guía de usuario](guia-usuario-plataforma.md#alertas-por-correo) y la referencia local `CimaInvernadero/docs/ALERTAS_CORREO.md`.
+
 ### Roles y recorridos descritos
 
 | Perfil | Recorrido/pantallas descritos | Límite |

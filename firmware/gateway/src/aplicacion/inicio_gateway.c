@@ -367,6 +367,20 @@ static tecla_gateway_telemetry_manifest_t gateway_telemetry_manifest_history[GAT
 static tecla_gateway_telemetry_manifest_t gateway_telemetry_manifest_staging EXT_RAM_BSS_ATTR;
 static tecla_gateway_manifest_cache_t gateway_manifest_cache_staging EXT_RAM_BSS_ATTR;
 static int gateway_telemetry_current_manifest_slot = -1;
+static tecla_wire_v3_led_policy_t led_staging[TECLA_GATEWAY_REGISTRY_MAX_NODES];
+static int64_t led_manifest_received_us;
+
+/* Called with gateway_v3_mutex held before responding to a heartbeat. */
+static void led_expire_if_needed(void)
+{
+    if (led_manifest_received_us != 0 &&
+        esp_timer_get_time() - led_manifest_received_us > INT64_C(180000000)) {
+        memset(gateway_v3_dispatch.led_policies, 0, sizeof(gateway_v3_dispatch.led_policies));
+        memset(gateway_v3_dispatch.management, 0, sizeof(gateway_v3_dispatch.management));
+        led_manifest_received_us = 0;
+        ESP_LOGW(TAG, "Política LED vencida; salida deshabilitada hasta sincronizar");
+    }
+}
 typedef struct {
     bool valid;
     bool pending;
@@ -1599,6 +1613,55 @@ static bool make_manifest_cache(uint32_t gateway_id,
         TECLA_GATEWAY_MANIFEST_CACHE_OK;
 }
 
+/* LED rules are optional. Unknown or inconsistent mappings always produce OFF. */
+static tecla_wire_v3_led_policy_t parse_led_policy(cJSON *node,
+    const tecla_gateway_telemetry_node_map_t *map)
+{
+    tecla_wire_v3_led_policy_t off = {0};
+    cJSON *led = cJSON_GetObjectItemCaseSensitive(node, "led_control");
+    if (led == NULL) return off;
+    uint32_t mode = 0U;
+    if (!cJSON_IsObject(led) ||
+        !json_u32(cJSON_GetObjectItemCaseSensitive(led, "mode"), true, &mode) ||
+        mode > 2U) return off;
+    cJSON *rules = cJSON_GetObjectItemCaseSensitive(led, "rules");
+    if (!cJSON_IsArray(rules)) return off;
+    int count = cJSON_GetArraySize(rules);
+    if ((mode == 2U && (count < 1 || count > (int)TECLA_WIRE_V3_MAX_LED_RULES)) ||
+        (mode != 2U && count != 0)) return off;
+    tecla_wire_v3_led_policy_t result = { .mode = (uint8_t)mode, .count = (uint8_t)count };
+    int i = 0;
+    cJSON *rule = NULL;
+    cJSON_ArrayForEach(rule, rules) {
+        cJSON *identity = cJSON_GetObjectItemCaseSensitive(rule, "sensor_firmware_id");
+        cJSON *minimum = cJSON_GetObjectItemCaseSensitive(rule, "minimum");
+        cJSON *maximum = cJSON_GetObjectItemCaseSensitive(rule, "maximum");
+        uint32_t type_id = 0U, direction = 0U;
+        if (!cJSON_IsString(identity) || identity->valuestring == NULL ||
+            !cJSON_IsNumber(minimum) || !cJSON_IsNumber(maximum) ||
+            !isfinite(minimum->valuedouble) || !isfinite(maximum->valuedouble) ||
+            minimum->valuedouble >= maximum->valuedouble ||
+            !json_u32(cJSON_GetObjectItemCaseSensitive(rule, "tipo_dato_id"), false, &type_id) ||
+            !json_u32(cJSON_GetObjectItemCaseSensitive(rule, "direction"), false, &direction) ||
+            direction > 2U) return off;
+        uint8_t slot = tecla_gateway_telemetry_slot_code_for_identity(identity->valuestring);
+        uint8_t measurement = 0U;
+        for (uint8_t j = 0U; j < map->sensor_count; ++j) {
+            const tecla_gateway_telemetry_sensor_map_t *s = &map->sensors[j];
+            if (slot == 0U || s->slot_code != slot || s->administrative_state != TECLA_GATEWAY_ADMIN_OPERATIONAL) continue;
+            for (uint8_t k = 1U; k <= TECLA_WIRE_V3_MAX_MEASUREMENTS; ++k)
+                if (s->tipo_dato_ids[k] == type_id) measurement = k;
+        }
+        if (measurement == 0U || measurement == TECLA_WIRE_V3_MEASUREMENT_DIAGNOSTIC_MILLIVOLTS) return off;
+        result.rules[i++] = (tecla_wire_v3_led_rule_t){ .slot_code = slot,
+            .measurement_code = measurement, .direction = (uint8_t)direction,
+            .minimum = (float)minimum->valuedouble, .maximum = (float)maximum->valuedouble };
+        if (!isfinite(result.rules[i-1].minimum) || !isfinite(result.rules[i-1].maximum) ||
+            result.rules[i-1].minimum >= result.rules[i-1].maximum) return off;
+    }
+    return result;
+}
+
 static bool manifest_to_registry(const char *json, size_t json_length,
                                  tecla_gateway_registry_snapshot_t *snapshot,
                                  tecla_gateway_telemetry_manifest_t *telemetry_manifest,
@@ -1606,6 +1669,7 @@ static bool manifest_to_registry(const char *json, size_t json_length,
 {
     if (json == NULL || snapshot == NULL || telemetry_manifest == NULL ||
         local_nodes == NULL || json_length == 0U) return false;
+    memset(led_staging, 0, sizeof(led_staging));
     memset(snapshot, 0, sizeof(*snapshot));
     memset(telemetry_manifest, 0, sizeof(*telemetry_manifest));
     memset(local_nodes, 0,
@@ -1749,6 +1813,7 @@ static bool manifest_to_registry(const char *json, size_t json_length,
             }
             ++sensor_index;
         }
+        led_staging[index] = parse_led_policy(node, node_map);
         snapshot->nodes[index].firmware_node_id = firmware_node_id;
         local_nodes[index] = local_node;
         ++index;
@@ -2602,6 +2667,7 @@ static bool gateway_command_finish_management_wake(
     if (gateway_v3_mutex == NULL ||
         xSemaphoreTake(gateway_v3_mutex, pdMS_TO_TICKS(250)) != pdTRUE)
         return false;
+    led_expire_if_needed();
     status = tecla_wire_v3_gateway_dispatch_management(&gateway_v3_dispatch,
         wake->heartbeat.source_mac, wake->heartbeat.frame,
         wake->heartbeat.frame_len, decision_reason,
@@ -3127,6 +3193,7 @@ static void procesar_v3_gateway(void *arg)
             // de órdenes responde a este heartbeat tras dispatch y ACK.
             if (gateway_v3_mutex != NULL &&
                 xSemaphoreTake(gateway_v3_mutex, portMAX_DELAY) == pdTRUE) {
+                led_expire_if_needed();
                 result = tecla_wire_v3_gateway_dispatch_management(
                     &gateway_v3_dispatch, item.source_mac, item.frame,
                     item.frame_len, decision_reason, next_wake_seconds,
@@ -3604,6 +3671,19 @@ static esp_err_t sincronizar_manifest_api(void)
             ESP_LOGW(TAG, "No se aplicó el manifiesto (HTTP %d, %s); se conserva la última configuración válida",
                 status, esp_err_to_name(err));
         } else {
+            /* Publish only after the matching manifest is active. Never restore
+             * actuator rules from an unverified boot cache. */
+            if (xSemaphoreTake(gateway_v3_mutex, pdMS_TO_TICKS(250)) == pdTRUE) {
+                if (memcmp(gateway_registry_snapshot.manifest_revision, next.manifest_revision, 32U) == 0) {
+                    memset(gateway_v3_dispatch.led_policies, 0, sizeof(gateway_v3_dispatch.led_policies));
+                    for (uint8_t i = 0U; i < next.node_count; ++i)
+                        for (uint8_t j = 0U; j < gateway_v3_dispatch.binding_count; ++j)
+                            if (next.nodes[i].firmware_node_id == gateway_v3_dispatch.bindings[j].firmware_node_id)
+                                gateway_v3_dispatch.led_policies[j] = led_staging[i];
+                    led_manifest_received_us = esp_timer_get_time();
+                }
+                xSemaphoreGive(gateway_v3_mutex);
+            }
             const esp_err_t ack_err = reportar_confirmacion_manifest_api(
                 &gateway_telemetry_manifest_staging);
             if (ack_err != ESP_OK) {

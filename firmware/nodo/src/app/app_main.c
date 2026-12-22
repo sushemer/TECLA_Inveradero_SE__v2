@@ -1,4 +1,9 @@
 #include "esp_log.h"
+#include "../actuators/led_actuator.h"
+#if defined(CONFIG_TECLA_NODE_LED_ACTUATOR) && CONFIG_TECLA_NODE_LED_ACTUATOR
+#include "esp_timer.h"
+static int64_t s_led_cycle_started_us;
+#endif
 #if defined(CONFIG_TECLA_NODE_KEEP_AWAKE_FOR_TESTS) && CONFIG_TECLA_NODE_KEEP_AWAKE_FOR_TESTS
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -70,6 +75,8 @@ static void terminar_ciclo_nodo(const tecla_configuracion_nodo_t *configuration,
                                 uint32_t gateway_next_wake_seconds)
 {
     if (configuration == NULL) return;
+    if (communication_failed) tecla_led_off();
+    tecla_led_finish_cycle();
 #if defined(CONFIG_TECLA_NODE_KEEP_AWAKE_FOR_TESTS) && CONFIG_TECLA_NODE_KEEP_AWAKE_FOR_TESTS
     (void)gateway_next_wake_seconds;
     const uint32_t next_wake_seconds = s_gateway_directed_wake_seconds;
@@ -79,7 +86,15 @@ static void terminar_ciclo_nodo(const tecla_configuracion_nodo_t *configuration,
     }
     ESP_LOGI(TAG, "Modo de prueba despierto: siguiente aviso de vida en %lu s, según el gateway",
         (unsigned long)next_wake_seconds);
+#if defined(CONFIG_TECLA_NODE_LED_ACTUATOR) && CONFIG_TECLA_NODE_LED_ACTUATOR
+    int64_t wait_us = (int64_t)next_wake_seconds * 1000000;
+    if (!communication_failed) wait_us -= esp_timer_get_time() - s_led_cycle_started_us;
+    if (wait_us < 1000) wait_us = (int64_t)next_wake_seconds * 1000000;
+    TickType_t ticks = pdMS_TO_TICKS((uint32_t)((wait_us + 999) / 1000));
+    vTaskDelay(ticks > 0 ? ticks : 1);
+#else
     vTaskDelay(pdMS_TO_TICKS(next_wake_seconds * 1000U));
+#endif
 #elif defined(CONFIG_TECLA_NODE_TIMER_DEEP_SLEEP) && CONFIG_TECLA_NODE_TIMER_DEEP_SLEEP
     (void)gateway_next_wake_seconds;
     const uint32_t next_wake_seconds = s_gateway_directed_wake_seconds +
@@ -91,17 +106,27 @@ static void terminar_ciclo_nodo(const tecla_configuracion_nodo_t *configuration,
             (unsigned)TECLA_NODE_GATEWAY_WAKE_INITIAL_SECONDS);
     }
     if (s_battery_reading.percent_estimate <= 100U) {
-        ESP_LOGI(TAG, "Ciclo terminado; próximo despertar en %lu s, indicado por el gateway (%lu s más variación anti-colisión; batería aproximada %u%%)",
+        ESP_LOGI(TAG, "Ciclo terminado; cadencia %lu s (base gateway %lu s más variación; batería aproximada %u%%)",
             (unsigned long)next_wake_seconds,
             (unsigned long)s_gateway_directed_wake_seconds,
             (unsigned)s_battery_reading.percent_estimate);
     } else {
-        ESP_LOGI(TAG, "Ciclo terminado; próximo despertar en %lu s, indicado por el gateway (%lu s más variación anti-colisión; batería sin lectura válida)",
+        ESP_LOGI(TAG, "Ciclo terminado; cadencia %lu s (base gateway %lu s más variación; batería sin lectura válida)",
              (unsigned long)next_wake_seconds,
              (unsigned long)s_gateway_directed_wake_seconds);
     }
-    ESP_ERROR_CHECK(esp_sleep_enable_timer_wakeup(
-        (uint64_t)next_wake_seconds * UINT64_C(1000000)));
+    uint64_t sleep_us = (uint64_t)next_wake_seconds * UINT64_C(1000000);
+#if defined(CONFIG_TECLA_NODE_LED_ACTUATOR) && CONFIG_TECLA_NODE_LED_ACTUATOR
+    if (!communication_failed) {
+        const int64_t elapsed = esp_timer_get_time() - s_led_cycle_started_us;
+        /* Account for the LED pulse and work already done in this cycle. */
+        sleep_us = elapsed > 0 && (uint64_t)elapsed < sleep_us
+            ? sleep_us - (uint64_t)elapsed : sleep_us;
+    }
+#endif
+    ESP_LOGI(TAG, "Temporizador de sueño: %llu ms", (unsigned long long)(sleep_us / 1000));
+    tecla_led_prepare_sleep();
+    ESP_ERROR_CHECK(esp_sleep_enable_timer_wakeup(sleep_us));
     esp_deep_sleep_start();
     ESP_LOGE(TAG, "La entrada a sueño profundo retornó; reiniciando por seguridad");
     esp_restart();
@@ -138,6 +163,7 @@ static void imprimir_placa(uint32_t firmware_node_id, bool id_guardado)
 
 void app_main(void)
 {
+    tecla_led_init();
     ESP_ERROR_CHECK(tecla_configuracion_nvs_iniciar());
 
 #if defined(CONFIG_TECLA_NODE_IDENTITY_CONSOLE) && CONFIG_TECLA_NODE_IDENTITY_CONSOLE
@@ -214,6 +240,9 @@ void app_main(void)
     while (true) {
         if (!primer_ciclo) imprimir_placa(firmware_node_id, id_guardado);
         primer_ciclo = false;
+#endif
+#if defined(CONFIG_TECLA_NODE_LED_ACTUATOR) && CONFIG_TECLA_NODE_LED_ACTUATOR
+    s_led_cycle_started_us = esp_timer_get_time();
 #endif
 #if defined(CONFIG_TECLA_NODE_BATTERY_DIVIDER_ENABLE) && \
     CONFIG_TECLA_NODE_BATTERY_DIVIDER_ENABLE
@@ -304,6 +333,7 @@ void app_main(void)
         ESP_LOGD(TAG, "Cadencia del gateway sin cambios; se evita escribir NVS otra vez");
     }
     if (!sample_requested) {
+        if (configuracion_remota.estado_operativo != TECLA_NODO_OPERATIVO) tecla_led_off();
         ESP_LOGI(TAG, "El gateway confirmó que no toca tomar una lectura en este despertar");
         terminar_ciclo_nodo(&configuracion_remota, false,
                              gateway_next_wake_seconds);
@@ -335,6 +365,7 @@ void app_main(void)
 
     tecla_resultado_sensores_t resultado = {0};
     ESP_ERROR_CHECK(tecla_leer_sensores(&resultado, &configuracion_remota));
+    tecla_led_evaluate(&resultado, configuracion_remota.estado_operativo == TECLA_NODO_OPERATIVO);
     ESP_LOGI(TAG, "Nodo inicializado; lecturas preparadas: %u", (unsigned) resultado.cantidad);
     for (size_t indice = 0U; indice < resultado.cantidad; ++indice) {
         const tecla_lectura_t *lectura = &resultado.lecturas[indice];

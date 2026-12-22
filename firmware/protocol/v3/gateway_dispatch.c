@@ -116,6 +116,7 @@ tecla_wire_v3_dispatch_status_t tecla_wire_v3_gateway_dispatch_set_bindings(
     }
     memset(gateway->bindings, 0, sizeof(gateway->bindings));
     memset(gateway->management, 0, sizeof(gateway->management));
+    memset(gateway->led_policies, 0, sizeof(gateway->led_policies));
     if (binding_count != 0U) memcpy(gateway->bindings, bindings, (size_t)binding_count * sizeof(bindings[0]));
     gateway->binding_count = binding_count;
     return TECLA_WIRE_V3_DISPATCH_ACCEPTED;
@@ -251,6 +252,12 @@ tecla_wire_v3_dispatch_status_t tecla_wire_v3_gateway_dispatch_management(
     response_message.management_response.reason = reason;
     response_message.management_response.next_wake_interval_s =
         next_wake_interval_seconds;
+    if (message.heartbeat.led_supported) {
+        response_message.management_response.led_policy_present = true;
+        /* Maintenance and inactive never energize the test LED. */
+        if (message.heartbeat.effective_mode == 1U)
+            response_message.management_response.led_policy = gateway->led_policies[index];
+    }
     tecla_wire_v3_management_session_t next = {0};
     next.valid = true;
     memcpy(next.boot_id, header.boot_id, sizeof(next.boot_id));

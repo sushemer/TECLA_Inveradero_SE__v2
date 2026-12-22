@@ -74,6 +74,8 @@ typedef struct {
      * queue fills during that request, evict the oldest non-in-flight frame. */
     bool queue_head_in_flight;
     tecla_wire_v3_management_session_t management[TECLA_WIRE_V3_MAX_BINDINGS];
+    /* RAM only, refreshed with the active server manifest. */
+    tecla_wire_v3_led_policy_t led_policies[TECLA_WIRE_V3_MAX_BINDINGS];
     uint32_t dropped_untrusted;
     uint32_t malformed_count;
     uint32_t overflow_count;

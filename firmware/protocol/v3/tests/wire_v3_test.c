@@ -378,6 +378,30 @@ int main(void)
     assert(tecla_wire_v3_encode_typed(&h, &typed, invalid_management_frame,
         sizeof(invalid_management_frame), &invalid_management_len) == TECLA_WIRE_V3_ERR_FIELD);
 
+    /* Optional LED extension and legacy frames coexist. */
+    memset(&typed, 0, sizeof(typed)); init_header(&h, TECLA_WIRE_V3_HEARTBEAT);
+    typed.heartbeat.effective_mode = 1U;
+    typed.heartbeat.battery_millivolts = UINT16_MAX;
+    typed.heartbeat.battery_percent = UINT8_MAX;
+    typed.heartbeat.led_supported = true;
+    assert(typed_roundtrip(&h, &typed, &decoded) == 118U);
+    assert(decoded.heartbeat.led_supported);
+    memset(&typed, 0, sizeof(typed)); init_header(&h, TECLA_WIRE_V3_MANAGEMENT_RESPONSE);
+    typed.management_response.action = TECLA_WIRE_V3_SAMPLE_REQUEST;
+    typed.management_response.next_wake_interval_s = 30U;
+    typed.management_response.led_policy_present = true;
+    typed.management_response.led_policy.mode = 2U;
+    typed.management_response.led_policy.count = 1U;
+    typed.management_response.led_policy.rules[0] = (tecla_wire_v3_led_rule_t){
+        .slot_code = TECLA_WIRE_V3_SLOT_SEN0193_A0, .measurement_code = 4U,
+        .direction = 1U, .minimum = 20.0f, .maximum = 35.0f };
+    assert(typed_roundtrip(&h, &typed, &decoded) == 48U);
+    assert(decoded.management_response.led_policy_present &&
+        decoded.management_response.led_policy.rules[0].maximum == 35.0f);
+    typed.management_response.led_policy.rules[0].maximum = 10.0f;
+    assert(tecla_wire_v3_encode_typed(&h, &typed, invalid_management_frame,
+        sizeof(invalid_management_frame), &invalid_management_len) == TECLA_WIRE_V3_ERR_FIELD);
+
     puts("PASS wire_v3_bytewise_golden_lengths_offsets_malformed_limit");
     return 0;
 }

@@ -1,0 +1,10 @@
+Compilar y flashear cada nodo con SU carpeta y SU sdkconfig (desde firmware\nodo).
+No reutilice build-nodo4 ni sdkconfig.node4 para otros nodos: se sobrescriben.
+
+Nodo 1 (ESP32-C3):     idf.py -B build-nodo1 -D SDKCONFIG=sdkconfig.node1 -p COMx flash monitor
+Nodo 2 (DevKit V1):    idf.py -B build-nodo2 -D SDKCONFIG=sdkconfig.node2 -p COMx flash monitor
+Nodo 3 (DevKit V1):    idf.py -B build-nodo3 -D SDKCONFIG=sdkconfig.node3 -p COMx flash monitor
+Nodo 4 (WROOM, SEN0193): idf.py -B build-nodo4 -D SDKCONFIG=sdkconfig.node4 -p COMx flash monitor
+
+Para cambiar opciones de un nodo:
+idf.py -B build-nodoN -D SDKCONFIG=sdkconfig.nodeN menuconfig

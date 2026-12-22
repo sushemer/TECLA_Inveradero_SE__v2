@@ -152,10 +152,10 @@ config TECLA_GATEWAY_TEST_FAST_CADENCE_30S
 	depends on TECLA_GATEWAY_ESPNOW_NODES_ENABLE
 	default n
 	help
-	  Habilita la ruta de prueba rápida. El intervalo lo decide el manifiesto del
-	  servidor y admite valores de 30 a 65535 segundos. De forma predeterminada
-	  conserva las lecturas localmente; la opción siguiente habilita el envío al
-	  API. Desactive ambas opciones para la instalación normal.
+	  Fuerza 30 s para nodos operativos durante la prueba. Los demás modos
+	  conservan la cadencia local por batería. Por defecto las lecturas se
+	  conservan localmente; la opción siguiente habilita el envío al API.
+	  Desactive ambas opciones para la instalación normal.
 
 config TECLA_GATEWAY_TEST_FAST_CADENCE_SEND_API
 	bool "Enviar al API las lecturas de prueba de 30 segundos"

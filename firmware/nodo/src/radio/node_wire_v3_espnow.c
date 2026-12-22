@@ -1,4 +1,5 @@
 #include "node_wire_v3_espnow.h"
+#include "../actuators/led_actuator.h"
 
 #include <math.h>
 #include <string.h>
@@ -455,6 +456,9 @@ static esp_err_t send_wake_heartbeat(
         s_command_state.applied_revision;
     message.heartbeat.battery_millivolts = battery->battery_millivolts;
     message.heartbeat.battery_percent = battery->percent_estimate;
+#if defined(CONFIG_TECLA_NODE_LED_ACTUATOR) && CONFIG_TECLA_NODE_LED_ACTUATOR
+    message.heartbeat.led_supported = true;
+#endif
     message.heartbeat.effective_mode = mode_to_wire(configuration->estado_operativo);
     message.heartbeat.last_command_present = s_command_state.last_applied_present;
     if (s_command_state.last_applied_present) {
@@ -870,6 +874,9 @@ esp_err_t tecla_node_wire_v3_radio_rendezvous(
         if (incoming_header.type != TECLA_WIRE_V3_MANAGEMENT_RESPONSE)
             continue;
         response = incoming_message.management_response;
+#if defined(CONFIG_TECLA_NODE_LED_ACTUATOR) && CONFIG_TECLA_NODE_LED_ACTUATOR
+        tecla_led_set_policy(response.led_policy_present && configuration->estado_operativo == TECLA_NODO_OPERATIVO ? &response.led_policy : NULL);
+#endif
         *next_wake_interval_seconds_out = response.next_wake_interval_s;
 
         const bool node_can_sample = s_manifest_applied &&
